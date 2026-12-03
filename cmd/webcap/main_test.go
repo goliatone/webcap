@@ -912,7 +912,12 @@ func TestRunSemanticDiffOmitsMalformedProviderOutput(t *testing.T) {
 func TestRunSemanticDiffHTTPFailures(t *testing.T) {
 	const secret = "synthetic-endpoint-credential"
 	t.Setenv("OPENAI_API_KEY", "fixture-api-key")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token := r.URL.Query().Get("gateway"); token != "" {
+			w.Header().Set("X-Request-Id", token)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = io.WriteString(w, `{"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"quota exhausted"}}`)
 	}))
@@ -931,6 +936,7 @@ func TestRunSemanticDiffHTTPFailures(t *testing.T) {
 	}{
 		{"quota", server.URL, pkgwebcap.CodeProviderQuota},
 		{"transport", dead.URL + "/responses?token=" + secret, pkgwebcap.CodeCapture},
+		{"reflected endpoint credential", server.URL + "/responses?gateway=" + secret, pkgwebcap.CodeProviderAuth},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

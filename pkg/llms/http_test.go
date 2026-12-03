@@ -51,3 +51,17 @@ func TestProviderHTTPRedirectsStayOnOrigin(t *testing.T) {
 		t.Fatal("expected the cross-origin redirect to stop before sending a request")
 	}
 }
+
+func TestProviderHTTPErrorRetainsTruncationAfterTrim(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, strings.Repeat(" ", providerHTTPBodyLimit+16)+"diagnostic")
+	}))
+	defer server.Close()
+
+	_, _, err := postJSON(t.Context(), server.Client(), ProviderOpenAI, server.URL, "fixture-key", nil, []byte("{}"))
+	httpErr, ok := errors.AsType[*ProviderHTTPError](err)
+	if !ok || !httpErr.BodyTruncated || httpErr.Metadata()["body_truncated"] != "true" || httpErr.BodyExcerpt != "" {
+		t.Fatalf("expected an empty excerpt marked truncated, got %v", err)
+	}
+}

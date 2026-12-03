@@ -59,6 +59,7 @@ func (p *CodexCLIProvider) CompareImages(ctx context.Context, req Request) (Resp
 	}
 	// #nosec G204 -- this provider intentionally executes a user-configured Codex CLI with structured arguments.
 	cmd := exec.CommandContext(ctx, options.CommandPath, args...)
+	configureCodexProcess(cmd)
 	cmd.WaitDelay = codexPipeWait
 	cmd.Dir = options.WorkingDir
 	cmd.Stdin = strings.NewReader(req.Prompt)
@@ -71,7 +72,11 @@ func (p *CodexCLIProvider) CompareImages(ctx context.Context, req Request) (Resp
 	err = cmd.Run()
 	completedAt := time.Now().UTC()
 	timing := Timing{StartedAt: startedAt, CompletedAt: completedAt, Duration: completedAt.Sub(startedAt)}
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	ctxErr := ctx.Err()
+	if (ctxErr != nil || err != nil) && cmd.Process != nil {
+		_ = cmd.Cancel()
+	}
+	if ctxErr != nil {
 		return Response{}, codexExecutionError(options, args, &stdout, &stderr, ctxErr, ctxErr, -1)
 	}
 	if err != nil {
@@ -80,6 +85,7 @@ func (p *CodexCLIProvider) CompareImages(ctx context.Context, req Request) (Resp
 
 	raw, err := readCodexOutput(resultPath, &stdout)
 	if ctxErr := ctx.Err(); ctxErr != nil {
+		_ = cmd.Cancel()
 		return Response{}, codexExecutionError(options, args, &stdout, &stderr, ctxErr, ctxErr, 0)
 	}
 	if err != nil {

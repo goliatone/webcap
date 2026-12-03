@@ -316,15 +316,14 @@ func assertPersistedTileProgress(t *testing.T, result CaptureResult, output stri
 		tiling.Tiles[1].Error == "" || tiling.Tiles[2].Status != CaptureTilePending || tiling.Tiles[2].OutputPath != "" {
 		t.Fatalf("incorrect persisted tile states: %+v", tiling)
 	}
-	first, err := os.ReadFile(tileOutputPath(output, 0))
+	first, err := os.ReadFile(tiling.Tiles[0].OutputPath)
 	if err != nil || string(first) != "first" {
 		t.Fatalf("first tile was lost: %q, %v", first, err)
 	}
 	if metadataBlocked {
-		if result.MetadataPath != "" || tiling.MetadataPath != "" || len(result.Warnings) == 0 {
-			t.Fatal("partial result should report the missing metadata")
+		if result.MetadataPath == output+".json" || result.MetadataPath != tiling.MetadataPath || len(result.Warnings) == 0 {
+			t.Fatal("partial result should report the recovery metadata")
 		}
-		return
 	}
 	saved, err := os.ReadFile(result.MetadataPath)
 	if err != nil {
@@ -334,6 +333,135 @@ func assertPersistedTileProgress(t *testing.T, result CaptureResult, output stri
 	if err := json.Unmarshal(saved, &persisted); err != nil || persisted.Tiling == nil ||
 		persisted.Tiling.CompletedCount != 1 || persisted.Tiling.Tiles[1].Status != CaptureTileFailed {
 		t.Fatalf("bad partial metadata: %v", err)
+	}
+}
+
+func TestServiceFailedTiledRetryPreservesObservedGeneration(t *testing.T) {
+	dir := t.TempDir()
+	output := filepath.Join(dir, "capture.png")
+	req := CaptureRequest{URL: "http://localhost:3000/old", FullPage: true, OutputPath: output, OversizePolicy: OversizePolicyTile,
+		Tile: CaptureTileOptions{Stitch: true}}
+	old := tiledEngineResult(pngBytes(t, color.Black), pngBytes(t, color.White))
+	if _, err := NewService(stubEngine{result: old}).Capture(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	prior := map[string][]byte{}
+	for _, path := range []string{output, output + ".json", tileOutputPath(output, 0), tileOutputPath(output, 1)} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prior[path] = data
+	}
+
+	req.URL = "http://localhost:3000/retry"
+	retry := tiledEngineResult(pngBytes(t, color.RGBA{R: 255, A: 255}), []byte("unreadable"))
+	result, err := NewService(stubEngine{result: retry}).Capture(t.Context(), req)
+	partial, ok := errors.AsType[*PartialCaptureError](err)
+	if !ok || partial.Operation != "stitch_decode_tile" || partial.CompletedCount != 2 ||
+		partial.FailedTileIndex != -1 || partial.Result == nil || result.MetadataPath == output+".json" {
+		t.Fatalf("expected a separate recoverable capture, got %v", err)
+	}
+	for path, old := range prior {
+		got, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(old, got) {
+			t.Fatalf("retry changed published artifact %s: %v", path, err)
+		}
+	}
+	if got, err := os.ReadFile(result.Tiling.Tiles[1].OutputPath); err != nil || string(got) != "unreadable" {
+		t.Fatalf("missing retry tile: %s, %v", got, err)
+	}
+	if _, err := os.Stat(result.MetadataPath); err != nil {
+		t.Fatalf("recovery metadata missing: %v", err)
+	}
+}
+
+func TestServiceReportsCompleteTilesWhenMetadataCannotBePublished(t *testing.T) {
+	dir := t.TempDir()
+	output := filepath.Join(dir, "capture.png")
+	metadata := output + ".json"
+	if err := os.Mkdir(metadata, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	captured := tiledEngineResult([]byte("first"), []byte("second"))
+	result, err := NewService(stubEngine{result: captured}).Capture(t.Context(), CaptureRequest{
+		URL: "http://localhost:3000", FullPage: true, OutputPath: output, OversizePolicy: OversizePolicyTile,
+	})
+	partial, ok := errors.AsType[*PartialCaptureError](err)
+	if !ok || partial.Operation != "publish_capture" || partial.FailedTileIndex != -1 ||
+		partial.CompletedCount != 2 || result.MetadataPath == metadata || result.Tiling == nil {
+		t.Fatalf("expected recoverable tiles from metadata failure, got %v", err)
+	}
+	for _, tile := range result.Tiling.Tiles {
+		if _, err := os.Stat(tile.OutputPath); err != nil {
+			t.Fatalf("lost completed tile: %v", err)
+		}
+	}
+	if _, err := os.Stat(result.MetadataPath); err != nil {
+		t.Fatalf("lost recovery metadata: %v", err)
+	}
+}
+
+func TestPublishCaptureFilesRestoresPreviousGenerationOnLateFailure(t *testing.T) {
+	dir := t.TempDir()
+	oldImage := filepath.Join(dir, "capture.png")
+	oldMetadata := oldImage + ".json"
+	stagedImage := filepath.Join(dir, "staged.png")
+	for path, value := range map[string]string{oldImage: "old image", oldMetadata: "old metadata", stagedImage: "new image"} {
+		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := publishCaptureFiles([]capturePublication{
+		{staged: stagedImage, destination: oldImage},
+		{staged: filepath.Join(dir, "missing-staged-sidecar.json"), destination: oldMetadata},
+	})
+	if err == nil {
+		t.Fatal("expected the final rename to fail")
+	}
+	for path, want := range map[string]string{oldImage: "old image", oldMetadata: "old metadata", stagedImage: "new image"} {
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != want {
+			t.Fatalf("rollback lost %s: %q, %v", path, got, err)
+		}
+	}
+}
+
+func TestConcurrentTiledCapturesPublishOneCoherentSet(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "capture.png")
+	finished := make(chan error, 2)
+	start := make(chan struct{})
+	for _, value := range []string{"first", "second"} {
+		go func() {
+			<-start
+			target := "http://localhost:3000/" + value
+			result := tiledEngineResult([]byte(target), []byte(target))
+			result.Artifact.URL = target
+			_, err := NewService(stubEngine{result: result}).Capture(t.Context(), CaptureRequest{
+				URL: target, FullPage: true, OutputPath: output, OversizePolicy: OversizePolicyTile,
+			})
+			finished <- err
+		}()
+	}
+	close(start)
+	for range 2 {
+		if err := <-finished; err != nil {
+			t.Error(err)
+		}
+	}
+	sidecar, err := os.ReadFile(output + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result CaptureResult
+	if err := json.Unmarshal(sidecar, &result); err != nil || result.Tiling == nil {
+		t.Fatalf("invalid capture metadata: %v", err)
+	}
+	for _, tile := range result.Tiling.Tiles {
+		data, err := os.ReadFile(tile.OutputPath)
+		if err != nil || string(data) != result.Artifact.URL {
+			t.Fatalf("published tile does not match the sidecar: %q, %v", data, err)
+		}
 	}
 }
 
@@ -405,10 +533,11 @@ func TestServiceCaptureStitchesOverlappingTilesWithoutDuplicateBand(t *testing.T
 func TestServiceCaptureRejectsOversizedStitchedOutputBeforeAllocation(t *testing.T) {
 	engine := stubEngine{result: tiledEngineResult(pngBytes(t, color.Black), pngBytes(t, color.White))}
 	service := NewService(engine)
+	dir := t.TempDir()
 	_, err := service.Capture(context.Background(), CaptureRequest{
 		URL:            "http://localhost:3000",
 		FullPage:       true,
-		OutputPath:     t.TempDir() + "/capture.png",
+		OutputPath:     filepath.Join(dir, "capture.png"),
 		OversizePolicy: OversizePolicyTile,
 		Tile: CaptureTileOptions{
 			Stitch:            true,
@@ -417,6 +546,9 @@ func TestServiceCaptureRejectsOversizedStitchedOutputBeforeAllocation(t *testing
 	})
 	if err == nil {
 		t.Fatal("expected max stitched pixels error")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("stitch preflight wrote artifacts: %v, %v", files, err)
 	}
 }
 

@@ -80,7 +80,7 @@ func newCaptureError(code ErrorCode, operation, message string, err error) *Erro
 
 type PartialCaptureError struct {
 	Operation       string         `json:"operation"`
-	FailedTileIndex int            `json:"failed_tile_index,omitempty"`
+	FailedTileIndex int            `json:"failed_tile_index,omitempty"` // -1 for finalization errors.
 	CompletedCount  int            `json:"completed_count"`
 	TotalCount      int            `json:"total_count"`
 	Result          *CaptureResult `json:"result,omitempty"`
@@ -90,6 +90,9 @@ type PartialCaptureError struct {
 func (e *PartialCaptureError) Error() string {
 	if e == nil {
 		return ""
+	}
+	if e.FailedTileIndex < 0 {
+		return fmt.Sprintf("tiled capture %s failed after saving %d of %d tiles", e.Operation, e.CompletedCount, e.TotalCount)
 	}
 	return fmt.Sprintf("partial tiled capture: completed %d of %d tiles", e.CompletedCount, e.TotalCount)
 }

@@ -28,9 +28,11 @@ func ErrorEnvelopeFrom(err error) ErrorEnvelope {
 		envelope.Code = string(pkgwebcap.CodePartialCapture)
 		envelope.Operation = partialErr.Operation
 		envelope.Metadata = map[string]any{
-			"failed_tile_index": partialErr.FailedTileIndex,
-			"completed_count":   partialErr.CompletedCount,
-			"total_count":       partialErr.TotalCount,
+			"completed_count": partialErr.CompletedCount,
+			"total_count":     partialErr.TotalCount,
+		}
+		if partialErr.FailedTileIndex >= 0 {
+			envelope.Metadata["failed_tile_index"] = partialErr.FailedTileIndex
 		}
 		if partialErr.Result != nil {
 			envelope.Metadata["result"] = partialErr.Result
@@ -163,8 +165,10 @@ func writePartialCaptureError(w io.Writer, err error, partialErr *pkgwebcap.Part
 	if _, writeErr := fmt.Fprintf(w, "Error: %s\n", strings.TrimSpace(fmt.Sprint(err))); writeErr != nil {
 		return writeErr
 	}
-	if _, writeErr := fmt.Fprintf(w, "Failed tile: %d\n", partialErr.FailedTileIndex); writeErr != nil {
-		return writeErr
+	if partialErr.FailedTileIndex >= 0 {
+		if _, writeErr := fmt.Fprintf(w, "Failed tile: %d\n", partialErr.FailedTileIndex); writeErr != nil {
+			return writeErr
+		}
 	}
 	if _, writeErr := fmt.Fprintf(w, "Tiles: %d/%d completed\n", partialErr.CompletedCount, partialErr.TotalCount); writeErr != nil {
 		return writeErr

@@ -31,10 +31,10 @@ type ProviderHTTPError struct {
 }
 
 func NewProviderHTTPError(provider string, resp *http.Response, body []byte) *ProviderHTTPError {
-	return newProviderHTTPError(provider, resp, body, "")
+	return newProviderHTTPError(provider, resp, body)
 }
 
-func newProviderHTTPError(provider string, resp *http.Response, body []byte, credential string) *ProviderHTTPError {
+func newProviderHTTPError(provider string, resp *http.Response, body []byte, credentials ...string) *ProviderHTTPError {
 	statusCode := 0
 	status := ""
 	headers := http.Header{}
@@ -42,6 +42,9 @@ func newProviderHTTPError(provider string, resp *http.Response, body []byte, cre
 		statusCode = resp.StatusCode
 		status = resp.Status
 		headers = resp.Header
+		if resp.Request != nil {
+			credentials = append(credentials, endpointCredentials(resp.Request.URL)...)
+		}
 	}
 	err := &ProviderHTTPError{
 		Provider:      NormalizeProviderName(provider),
@@ -53,10 +56,12 @@ func newProviderHTTPError(provider string, resp *http.Response, body []byte, cre
 		RequestID:     firstHeader(headers, "x-request-id", "request-id", "openai-request-id", "anthropic-request-id"),
 		RateLimit:     safeRateLimitHeaders(headers),
 		BodyExcerpt:   limitString(strings.TrimSpace(string(body)), providerHTTPBodyLimit),
-		BodyTruncated: len(strings.TrimSpace(string(body))) > providerHTTPBodyLimit,
+		BodyTruncated: len(body) > providerHTTPBodyLimit,
 	}
 	err.parseBody(body)
-	err.excludeCredential(credential)
+	for _, credential := range credentials {
+		err.excludeCredential(credential)
+	}
 	return err
 }
 

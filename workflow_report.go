@@ -2028,6 +2028,13 @@ func (s *Service) GenerateWorkflowReport(ctx context.Context, req WorkflowReport
 	if err := ctx.Err(); err != nil {
 		return WorkflowReportResult{}, wrapCaptureError("generate_workflow_report", err)
 	}
+	if info, statErr := os.Stat(scenario.Artifacts.CurrentDir); statErr == nil && info.IsDir() {
+		release, err := lockCaptureDirectory(ctx, scenario.Artifacts.CurrentDir)
+		if err != nil {
+			return WorkflowReportResult{}, wrapCaptureError("read_capture_artifacts", err)
+		}
+		defer release()
+	}
 
 	reportPath := filepath.Join(scenario.Artifacts.ReportDir, "index.html")
 	metadataPath := filepath.Join(scenario.Artifacts.ReportDir, "report.json")

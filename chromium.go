@@ -562,7 +562,7 @@ func measureChromiumFullPageBounds(ctx context.Context) (Bounds, error) {
 }
 
 func captureChromiumTiles(ctx context.Context, req CaptureRequest, target Bounds) (*CaptureTiling, error) {
-	tiling, err := planTiles(target, req.Tile, req.Viewport.ScaleFactor)
+	tiling, err := planTiles(ctx, target, req.Tile, req.Viewport.ScaleFactor)
 	if err != nil {
 		return nil, err
 	}

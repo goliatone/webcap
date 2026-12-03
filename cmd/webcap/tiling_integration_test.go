@@ -92,6 +92,17 @@ func TestChromiumTiledShot(t *testing.T) {
 			}
 		}
 	})
+	t.Run("failed finalization keeps a coherent gallery capture", func(t *testing.T) {
+		assertFailedTiledFinalization(t, server.URL)
+	})
+	t.Run("rejects excessive tile count during preflight", func(t *testing.T) {
+		output := filepath.Join(t.TempDir(), "capture.png")
+		_, failure := chromiumShotJSON(t, server.URL, output, "--selector", ".target", "--oversize", "tile", "--tile-max-pixels", "1")
+		if failure.Code != string(pkgwebcap.CodeOversize) || failure.Operation != "plan_tiles" ||
+			failure.Metadata["max_tiles"] != float64(10000) {
+			t.Fatalf("expected a preflight tile-count error, got %+v", failure)
+		}
+	})
 
 	t.Run("structured oversize error", func(t *testing.T) {
 		dir := t.TempDir()
@@ -136,6 +147,82 @@ func TestChromiumTiledShot(t *testing.T) {
 			})
 		}
 	})
+}
+
+func assertFailedTiledFinalization(t *testing.T, url string) {
+	t.Helper()
+	dir := t.TempDir()
+	output := filepath.Join(dir, "capture.png")
+	flags := []string{"--selector", ".target", "--oversize", "tile", "--tile-max-height", "240", "--tile-stitch"}
+	first := runChromiumShot(t, url, output, flags...)
+	before := map[string][]byte{}
+	for _, path := range []string{output, first.MetadataPath, first.Tiling.Tiles[0].OutputPath} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[path] = data
+	}
+	_, oversize := chromiumShotJSON(t, url, output, append(flags, "--tile-max-stitched-pixels", "1")...)
+	if oversize.Code != string(pkgwebcap.CodeOversize) || oversize.Operation != "stitch_tiles" {
+		t.Fatalf("expected a stitch preflight error, got %+v", oversize)
+	}
+
+	blocked := filepath.Join(dir, "blocked.json")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	retryFlags := append(flags, "--metadata", blocked, "--javascript", "document.querySelector('main').style.background = 'purple'")
+	_, failure := chromiumShotJSON(t, url+"/retry", output, retryFlags...)
+	raw, err := json.Marshal(failure.Metadata["result"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recovery pkgwebcap.CaptureResult
+	if err := json.Unmarshal(raw, &recovery); err != nil || recovery.Tiling == nil ||
+		failure.Code != string(pkgwebcap.CodePartialCapture) || failure.Metadata["failed_tile_index"] != nil ||
+		recovery.Tiling.CompletedCount != 3 {
+		t.Fatalf("missing tiled recovery result: %+v, %v", failure, err)
+	}
+	for path, original := range before {
+		current, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(current, original) {
+			t.Fatalf("retry changed published file %s: %v", path, err)
+		}
+	}
+	recovered, err := os.ReadFile(recovery.Tiling.Tiles[0].OutputPath)
+	if err != nil || bytes.Equal(recovered, before[first.Tiling.Tiles[0].OutputPath]) {
+		t.Fatalf("retry did not recover new tile content: %v", err)
+	}
+	assertReportUsesPublishedCapture(t, dir, url, first.Artifact.URL)
+	assertReportUsesPublishedCapture(t, filepath.Dir(recovery.OutputPath), url, recovery.Artifact.URL)
+}
+
+func assertReportUsesPublishedCapture(t *testing.T, dir, url, capturedURL string) {
+	t.Helper()
+	scenario := filepath.Join(dir, "scenario.json")
+	data, err := json.Marshal(pkgwebcap.WorkflowScenario{
+		ID:          "retry",
+		Environment: pkgwebcap.WorkflowEnvironment{BaseURL: url},
+		Artifacts:   pkgwebcap.WorkflowArtifactLayout{Root: dir, CurrentDir: dir, ReportDir: filepath.Join(dir, "report")},
+		Screens:     []pkgwebcap.WorkflowScreen{{ID: "capture", OutputName: "capture", Route: "/retry"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scenario, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	args := []string{"report", "scenario", "--json", scenario}
+	if code := runCLI(t.Context(), args, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("report generation failed: %s", stderr.String())
+	}
+	var report pkgwebcap.WorkflowReportResult
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil || len(report.Entries) != 1 ||
+		report.Entries[0].CurrentCapture == nil || report.Entries[0].CurrentCapture.Artifact.URL != capturedURL {
+		t.Fatalf("report did not use the published capture: %+v, %v", report.Entries, err)
+	}
 }
 
 func captureScaledTiledShot(t *testing.T, url string, scale float64, tile pkgwebcap.CaptureTileOptions) pkgwebcap.CaptureResult {

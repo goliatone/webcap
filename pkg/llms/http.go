@@ -49,14 +49,38 @@ func postJSON(ctx context.Context, client *http.Client, provider, endpoint, apiK
 		if readErr != nil {
 			return nil, resp.StatusCode, &HTTPTransportError{"could not read provider HTTP response", readErr}
 		}
-		credential := FirstNonEmpty(apiKey, req.Header.Get("X-API-Key"))
-		return nil, resp.StatusCode, newProviderHTTPError(provider, resp, payload, credential)
+		credentials := append(endpointCredentials(req.URL), apiKey, req.Header.Get("X-API-Key"))
+		return nil, resp.StatusCode, newProviderHTTPError(provider, resp, payload, credentials...)
 	}
 	payload, readErr := io.ReadAll(resp.Body)
 	if readErr != nil {
 		return nil, resp.StatusCode, &HTTPTransportError{"could not read provider HTTP response", readErr}
 	}
 	return payload, resp.StatusCode, nil
+}
+
+func endpointCredentials(endpoint *url.URL) []string {
+	if endpoint == nil {
+		return nil
+	}
+	var credentials []string
+	if user := endpoint.User; user != nil {
+		password, _ := user.Password()
+		credentials = append(credentials, user.Username(), password)
+	}
+	// Proxies can authenticate with arbitrary query parameter names. Inspect
+	// pairs individually so a nonstandard separator cannot hide other values.
+	for pair := range strings.SplitSeq(endpoint.RawQuery, "&") {
+		_, raw, hasValue := strings.Cut(pair, "=")
+		if !hasValue || raw == "" {
+			continue
+		}
+		credentials = append(credentials, raw)
+		if decoded, err := url.QueryUnescape(raw); err == nil && decoded != raw {
+			credentials = append(credentials, decoded)
+		}
+	}
+	return credentials
 }
 
 func providerHTTPClient(client *http.Client) *http.Client {

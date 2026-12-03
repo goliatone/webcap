@@ -1,8 +1,11 @@
 package webcap
 
 import (
+	"context"
 	"math"
 )
+
+const maxCaptureTiles = 10000
 
 func tileLimits(req CaptureRequest) CaptureTileLimits {
 	tile := effectiveTileOptions(req.Tile)
@@ -54,7 +57,10 @@ func targetExceedsLimits(target Bounds, limits CaptureTileLimits) bool {
 	return targetPixels > limits.MaxPixels || targetPixels > limits.MaxTargetPixels
 }
 
-func planTiles(target Bounds, options CaptureTileOptions, scale float64) (*CaptureTiling, error) {
+func planTiles(ctx context.Context, target Bounds, options CaptureTileOptions, scale float64) (*CaptureTiling, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, wrapCaptureError("plan_tiles", err)
+	}
 	options = effectiveTileOptions(options)
 	target = normalizeTileTarget(target)
 	if scale <= 0 {
@@ -72,6 +78,11 @@ func planTiles(target Bounds, options CaptureTileOptions, scale float64) (*Captu
 	if scaledPixels(target.Width, target.Height, scale) > limits.MaxTargetPixels {
 		return nil, newOversizeError("plan_tiles", "", target, limits, OversizePolicyTile)
 	}
+	if options.Stitch {
+		if err := validateStitchedBudget(target, scale, options.MaxStitchedPixels); err != nil {
+			return nil, err
+		}
+	}
 
 	overlap := float64(options.Overlap)
 	minWidth := math.Min(target.Width, overlap+1)
@@ -85,12 +96,23 @@ func planTiles(target Bounds, options CaptureTileOptions, scale float64) (*Captu
 	stepX := math.Max(1, maxWidth-overlap)
 	stepY := math.Max(1, maxHeight-overlap)
 
-	var tiles []CaptureTile
+	count := tileGridCount(target, maxWidth, maxHeight, overlap)
+	if !(count <= maxCaptureTiles) {
+		return nil, newCaptureError(CodeOversize, "plan_tiles", "capture requires too many tiles", nil).
+			WithMetadata("tile_count", count).
+			WithMetadata("max_tiles", maxCaptureTiles).
+			WithMetadata("target_bounds", target).
+			WithMetadata("limits", limits)
+	}
+	tiles := make([]CaptureTile, 0, int(count))
 	index := 0
 	for row, y := 0, target.Y; y < target.Y+target.Height; row, y = row+1, y+stepY {
 		sourceTop := y
 		sourceBottom := math.Min(target.Y+target.Height, y+maxHeight)
 		for column, x := 0, target.X; x < target.X+target.Width; column, x = column+1, x+stepX {
+			if err := ctx.Err(); err != nil {
+				return nil, wrapCaptureError("plan_tiles", err)
+			}
 			sourceLeft := x
 			sourceRight := math.Min(target.X+target.Width, x+maxWidth)
 			source := Bounds{
@@ -178,11 +200,24 @@ func tileDimensions(target Bounds, limits CaptureTileLimits, minWidth, minHeight
 	overlap := float64(limits.Overlap)
 	best, bestCount := pairs[0], math.Inf(1)
 	for _, pair := range pairs {
-		columns := 1 + math.Ceil((target.Width-pair[0])/math.Max(1, pair[0]-overlap))
-		rows := 1 + math.Ceil((target.Height-pair[1])/math.Max(1, pair[1]-overlap))
-		if count := columns * rows; count < bestCount {
+		if count := tileGridCount(target, pair[0], pair[1], overlap); count < bestCount {
 			best, bestCount = pair, count
 		}
 	}
 	return best[0], best[1]
+}
+
+func tileGridCount(target Bounds, width, height, overlap float64) float64 {
+	columns := 1 + math.Ceil((target.Width-width)/math.Max(1, width-overlap))
+	rows := 1 + math.Ceil((target.Height-height)/math.Max(1, height-overlap))
+	return columns * rows
+}
+
+func validateStitchedBudget(target Bounds, scale float64, budget int64) error {
+	if scaledPixels(target.Width, target.Height, scale) <= budget {
+		return nil
+	}
+	return newCaptureError(CodeOversize, "stitch_tiles", "stitched output exceeds max_stitched_pixels", nil).
+		WithMetadata("target_bounds", target).
+		WithMetadata("max_stitched_pixels", budget)
 }

@@ -1,9 +1,13 @@
 package webcap
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"testing"
+)
 
 func TestPlanTilesExactMultipleAndRemainder(t *testing.T) {
-	tiling, err := planTiles(Bounds{Width: 250, Height: 120}, CaptureTileOptions{
+	tiling, err := planTiles(t.Context(), Bounds{Width: 250, Height: 120}, CaptureTileOptions{
 		MaxWidth:          100,
 		MaxHeight:         50,
 		MaxPixels:         10000,
@@ -23,7 +27,7 @@ func TestPlanTilesExactMultipleAndRemainder(t *testing.T) {
 }
 
 func TestPlanTilesNormalizesFractionalBounds(t *testing.T) {
-	tiling, err := planTiles(Bounds{X: 1.2, Y: 2.8, Width: 10.1, Height: 12.2}, CaptureTileOptions{}, 1)
+	tiling, err := planTiles(t.Context(), Bounds{X: 1.2, Y: 2.8, Width: 10.1, Height: 12.2}, CaptureTileOptions{}, 1)
 	if err != nil {
 		t.Fatalf("planTiles returned error: %v", err)
 	}
@@ -34,7 +38,7 @@ func TestPlanTilesNormalizesFractionalBounds(t *testing.T) {
 }
 
 func TestPlanTilesOverlapCropsDestinationBounds(t *testing.T) {
-	tiling, err := planTiles(Bounds{Width: 180, Height: 80}, CaptureTileOptions{
+	tiling, err := planTiles(t.Context(), Bounds{Width: 180, Height: 80}, CaptureTileOptions{
 		MaxWidth:          100,
 		MaxHeight:         80,
 		MaxPixels:         10000,
@@ -58,7 +62,7 @@ func TestPlanTilesOverlapCropsDestinationBounds(t *testing.T) {
 }
 
 func TestPlanTilesRejectsScaledTargetPixels(t *testing.T) {
-	_, err := planTiles(Bounds{Width: 100, Height: 100}, CaptureTileOptions{
+	_, err := planTiles(t.Context(), Bounds{Width: 100, Height: 100}, CaptureTileOptions{
 		MaxWidth:          100,
 		MaxHeight:         100,
 		MaxPixels:         100000,
@@ -109,7 +113,7 @@ func TestPlanTilesSplitsToDevicePixelBudget(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			plan, err := planTiles(tc.target, CaptureTileOptions{MaxPixels: tc.limit, Overlap: tc.overlap}, tc.scale)
+			plan, err := planTiles(t.Context(), tc.target, CaptureTileOptions{MaxPixels: tc.limit, Overlap: tc.overlap}, tc.scale)
 			if err != nil || len(plan.Tiles) < 2 {
 				t.Fatalf("expected a split within the pixel budget, got %v", err)
 			}
@@ -129,8 +133,26 @@ func TestPlanTilesSplitsToDevicePixelBudget(t *testing.T) {
 }
 
 func TestPlanTilesRejectsBudgetTooSmallForOverlap(t *testing.T) {
-	_, err := planTiles(Bounds{Width: 80, Height: 80}, CaptureTileOptions{MaxPixels: 64, Overlap: 10}, 1)
+	_, err := planTiles(t.Context(), Bounds{Width: 80, Height: 80}, CaptureTileOptions{MaxPixels: 64, Overlap: 10}, 1)
 	if err == nil {
 		t.Fatal("expected a tiled budget too small to advance to fail")
+	}
+}
+
+func TestPlanTilesRejectsExcessiveCardinalityBeforeAllocation(t *testing.T) {
+	plan, err := planTiles(t.Context(), Bounds{Width: 32000, Height: 16000}, CaptureTileOptions{MaxPixels: 1}, 1)
+	captureErr, ok := errors.AsType[*Error](err)
+	if plan != nil || !ok || captureErr.Code != CodeOversize || captureErr.Metadata["tile_count"] != float64(512000000) ||
+		captureErr.Metadata["max_tiles"] != maxCaptureTiles {
+		t.Fatalf("expected bounded planning to reject the grid, got %v", err)
+	}
+}
+
+func TestPlanTilesHonorsCanceledRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	plan, err := planTiles(ctx, Bounds{Width: 300, Height: 200}, CaptureTileOptions{MaxPixels: 1}, 1)
+	if plan != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("a canceled request should return without a plan, got %v", err)
 	}
 }

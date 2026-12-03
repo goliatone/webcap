@@ -83,27 +83,24 @@ func (s *Service) Capture(ctx context.Context, req CaptureRequest) (CaptureResul
 		return CaptureResult{}, wrapCaptureError("capture", err)
 	}
 
-	return s.persistEngineResult(resolved, outputBaseName, outputGenerated, engineResult, partialErr)
+	if engineResult.Tiling != nil {
+		return s.persistTiledCapture(ctx, resolved, outputBaseName, outputGenerated, engineResult, partialErr)
+	}
+	if err := writeFile(resolved.OutputPath, engineResult.Artifact.Bytes); err != nil {
+		return CaptureResult{}, wrapCaptureError("write_image", err)
+	}
+	result := s.captureResult(resolved, outputBaseName, outputGenerated, engineResult)
+	if err := writeCaptureMetadata(result); err != nil {
+		return CaptureResult{}, err
+	}
+	if partialErr != nil {
+		partial := *partialErr
+		return result, partial.WithResult(result)
+	}
+	return result, nil
 }
 
-func (s *Service) persistEngineResult(resolved CaptureRequest, outputBaseName string, outputGenerated bool, engineResult EngineResult, partialErr *PartialCaptureError) (CaptureResult, error) {
-	if engineResult.Tiling == nil {
-		if err := writeFile(resolved.OutputPath, engineResult.Artifact.Bytes); err != nil {
-			return CaptureResult{}, wrapCaptureError("write_image", err)
-		}
-	} else if writeErr := persistTiles(resolved, engineResult.Tiling); writeErr != nil {
-		if partialErr != nil {
-			writeErr.Err = errors.Join(writeErr.Err, partialErr.Err)
-		}
-		partialErr = writeErr
-	}
-	tileOptions := effectiveTileOptions(resolved.Tile)
-	if engineResult.Tiling != nil && tileOptions.Stitch && engineResult.Tiling.Status == CaptureTilingComplete {
-		if err := stitchTiles(resolved, engineResult.Tiling); err != nil {
-			return CaptureResult{}, err
-		}
-	}
-
+func (s *Service) captureResult(resolved CaptureRequest, outputBaseName string, outputGenerated bool, engineResult EngineResult) CaptureResult {
 	result := CaptureResult{
 		OutputPath:     resolved.OutputPath,
 		MetadataPath:   resolved.MetadataPath,
@@ -133,37 +130,22 @@ func (s *Service) persistEngineResult(resolved CaptureRequest, outputBaseName st
 		result.CapturedAt = s.now()
 	}
 
-	metadataErr := writeCaptureMetadata(result)
-	if partialErr == nil {
-		if metadataErr != nil {
-			return CaptureResult{}, metadataErr
-		}
-		return result, nil
-	}
-
-	partial := *partialErr
-	if metadataErr != nil {
-		result.MetadataPath = ""
-		if result.Tiling != nil {
-			result.Tiling.MetadataPath = ""
-		}
-		result.Warnings = append(result.Warnings, CaptureWarning{
-			Code: "partial_capture_metadata_unavailable", Message: "could not persist partial capture metadata",
-		})
-		partial.Err = errors.Join(partial.Err, metadataErr)
-	}
-	return result, partial.WithResult(result)
+	return result
 }
 
 func writeCaptureMetadata(result CaptureResult) error {
-	if result.MetadataPath == "" {
+	return writeCaptureMetadataAt(result.MetadataPath, result)
+}
+
+func writeCaptureMetadataAt(path string, result CaptureResult) error {
+	if path == "" {
 		return nil
 	}
 	encoded, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {
 		return wrapCaptureError("marshal_metadata", err)
 	}
-	return wrapCaptureError("write_metadata", writeFile(result.MetadataPath, append(encoded, '\n')))
+	return wrapCaptureError("write_metadata", writeFile(path, append(encoded, '\n')))
 }
 
 func captureByteSize(engineResult EngineResult) int {
@@ -179,7 +161,7 @@ func captureByteSize(engineResult EngineResult) int {
 	return total
 }
 
-func persistTiles(req CaptureRequest, tiling *CaptureTiling) *PartialCaptureError {
+func persistTiles(stagedOutput, outputPath string, tiling *CaptureTiling) *PartialCaptureError {
 	var partial *PartialCaptureError
 	tiling.CompletedCount, tiling.FailedCount = 0, 0
 	tiling.TileCount = len(tiling.Tiles)
@@ -197,8 +179,12 @@ func persistTiles(req CaptureRequest, tiling *CaptureTiling) *PartialCaptureErro
 			tile.Status = CaptureTilePending
 			continue
 		}
-		path := tileOutputPath(req.OutputPath, tile.Index)
-		if err := writeFile(path, payload); err != nil {
+		path := tileOutputPath(stagedOutput, tile.Index)
+		err := checkCaptureFile(tileOutputPath(outputPath, tile.Index))
+		if err == nil {
+			err = writeFile(path, payload)
+		}
+		if err != nil {
 			tile.Status, tile.Error = CaptureTileFailed, err.Error()
 			tiling.FailedCount++
 			partial = &PartialCaptureError{
@@ -233,16 +219,9 @@ func leftPadInt(value, width int) string {
 	return raw
 }
 
-func stitchTiles(req CaptureRequest, tiling *CaptureTiling) error {
+func stitchTiles(outputPath string, tiling *CaptureTiling) error {
 	if tiling == nil {
 		return nil
-	}
-	targetPixels := scaledPixels(tiling.TargetBounds.Width, tiling.TargetBounds.Height, tiling.Limits.ScaleFactor)
-	tileOptions := effectiveTileOptions(req.Tile)
-	if targetPixels > tileOptions.MaxStitchedPixels {
-		return newCaptureError(CodeOversize, "stitch_tiles", "stitched output exceeds max_stitched_pixels", nil).
-			WithMetadata("target_bounds", tiling.TargetBounds).
-			WithMetadata("max_stitched_pixels", tileOptions.MaxStitchedPixels)
 	}
 	scale := tiling.Limits.ScaleFactor
 	if scale <= 0 {
@@ -281,17 +260,10 @@ func stitchTiles(req CaptureRequest, tiling *CaptureTiling) error {
 	if err := png.Encode(&out, dst); err != nil {
 		return wrapCaptureError("stitch_encode", err)
 	}
-	if err := writeFile(req.OutputPath, out.Bytes()); err != nil {
+	if err := writeFile(outputPath, out.Bytes()); err != nil {
 		return err
 	}
-	tiling.StitchedPath = req.OutputPath
-	if req.Tile.CleanupTiles {
-		for _, tile := range tiling.Tiles {
-			if tile.OutputPath != "" {
-				_ = os.Remove(tile.OutputPath)
-			}
-		}
-	}
+	tiling.StitchedPath = outputPath
 	return nil
 }
 

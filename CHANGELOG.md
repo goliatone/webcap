@@ -1,6 +1,16 @@
 # Changelog
 
+# [0.11.0](https://github.com/goliatone/webcap/compare/v0.10.0...v0.11.0) - (2026-12-03)
+
+## <!-- 1 -->🐛 Bug Fixes
+
+- Code quality ([2adfc9b](https://github.com/goliatone/webcap/commit/2adfc9bd6a4479fb2fbcf4684578412ccb188884))  - (goliatone)
+
 # [0.10.0](https://github.com/goliatone/webcap/compare/v0.9.2...v0.10.0) - (2026-12-03)
+
+## <!-- 12 -->🔖 Releases
+
+- V0.10.0 ([268d80a](https://github.com/goliatone/webcap/commit/268d80af4fbdb26dc3298dcb4d23e12be051c652))  - (goliatone)
 
 ## <!-- 16 -->➕ Add
 

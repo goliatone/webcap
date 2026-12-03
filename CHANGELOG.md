@@ -1,10 +1,20 @@
 # Changelog
 
+# [0.11.2](https://github.com/goliatone/webcap/compare/v0.11.1...v0.11.2) - (2026-12-03)
+
+## <!-- 1 -->🐛 Bug Fixes
+
+- Errors in tiling and services ([520580c](https://github.com/goliatone/webcap/commit/520580cb36096dbe042101eb362c2b76d68524d4))  - (goliatone)
+
 # [0.11.1](https://github.com/goliatone/webcap/compare/v0.11.0...v0.11.1) - (2026-12-03)
 
 ## <!-- 1 -->🐛 Bug Fixes
 
 - Mcp, service, and llm providers ([60835ef](https://github.com/goliatone/webcap/commit/60835ef675a307f497baf192a7aaac9081c6c146))  - (goliatone)
+
+## <!-- 12 -->🔖 Releases
+
+- V0.11.1 ([a78da05](https://github.com/goliatone/webcap/commit/a78da056e3cea87188adb6b80a218a882eaef223))  - (goliatone)
 
 # [0.11.0](https://github.com/goliatone/webcap/compare/v0.10.0...v0.11.0) - (2026-12-03)
 

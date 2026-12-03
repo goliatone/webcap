@@ -24,8 +24,7 @@ func ErrorEnvelopeFrom(err error) ErrorEnvelope {
 		envelope.Message = "unknown error"
 	}
 
-	var partialErr *pkgwebcap.PartialCaptureError
-	if errors.As(err, &partialErr) {
+	if partialErr, ok := errors.AsType[*pkgwebcap.PartialCaptureError](err); ok {
 		envelope.Code = string(pkgwebcap.CodePartialCapture)
 		envelope.Operation = partialErr.Operation
 		envelope.Metadata = map[string]any{
@@ -39,8 +38,7 @@ func ErrorEnvelopeFrom(err error) ErrorEnvelope {
 		return envelope
 	}
 
-	var captureErr *pkgwebcap.Error
-	if errors.As(err, &captureErr) {
+	if captureErr, ok := errors.AsType[*pkgwebcap.Error](err); ok {
 		envelope.Message = captureErr.Message
 		envelope.Code = string(captureErr.Code)
 		envelope.Operation = captureErr.Operation
@@ -48,16 +46,14 @@ func ErrorEnvelopeFrom(err error) ErrorEnvelope {
 		return envelope
 	}
 
-	var conflict skills.ConflictError
-	if errors.As(err, &conflict) {
+	if conflict, ok := errors.AsType[skills.ConflictError](err); ok {
 		envelope.Code = "skill_conflict"
 		envelope.Operation = "skill_install"
 		envelope.Metadata = map[string]any{"path": conflict.Path}
 		return envelope
 	}
 
-	var execErr *llms.ExecutionError
-	if errors.As(err, &execErr) {
+	if execErr, ok := errors.AsType[*llms.ExecutionError](err); ok {
 		envelope.Code = "provider_execution_error"
 		envelope.Operation = strings.TrimSpace(execErr.Provider)
 		envelope.Metadata = map[string]any{
@@ -73,8 +69,7 @@ func ErrorEnvelopeFrom(err error) ErrorEnvelope {
 }
 
 func writeHumanError(w io.Writer, err error) error {
-	var partialErr *pkgwebcap.PartialCaptureError
-	if errors.As(err, &partialErr) {
+	if partialErr, ok := errors.AsType[*pkgwebcap.PartialCaptureError](err); ok {
 		return writePartialCaptureError(w, err, partialErr)
 	}
 	if _, writeErr := fmt.Fprintf(w, "Error: %s\n", strings.TrimSpace(fmt.Sprint(err))); writeErr != nil {
@@ -164,7 +159,7 @@ func writeAuthDiagnosticBlock(w io.Writer, label, text string) error {
 	if _, err := fmt.Fprintf(w, "%s:\n", label); err != nil {
 		return err
 	}
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		if _, err := fmt.Fprintf(w, "  %s\n", strings.TrimRight(line, "\r")); err != nil {
 			return err
 		}

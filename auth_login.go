@@ -239,8 +239,7 @@ func RedactAuthSecrets(text string, secrets ...string) string {
 }
 
 func authExitCode(err error) int {
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		return exitErr.ExitCode()
 	}
 	return -1

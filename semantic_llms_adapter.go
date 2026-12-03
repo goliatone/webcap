@@ -58,12 +58,10 @@ func mapLLMSError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var httpErr *llms.ProviderHTTPError
-	if errors.As(err, &httpErr) {
+	if httpErr, ok := errors.AsType[*llms.ProviderHTTPError](err); ok {
 		return semanticProviderHTTPError(httpErr)
 	}
-	var budgetErr *llms.PayloadBudgetError
-	if errors.As(err, &budgetErr) {
+	if budgetErr, ok := errors.AsType[*llms.PayloadBudgetError](err); ok {
 		return newCaptureError(CodeProviderPayloadTooLarge, "semantic_llms_provider", "semantic provider payload exceeds request budget", err).
 			WithMetadata("provider", budgetErr.Provider).
 			WithMetadata("limit_name", budgetErr.LimitName).

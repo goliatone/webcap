@@ -161,8 +161,7 @@ func TestInstallRejectsConflictingExistingFilesByDefault(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected conflict error")
 	}
-	var conflict ConflictError
-	if !errors.As(err, &conflict) {
+	if _, ok := errors.AsType[ConflictError](err); !ok {
 		t.Fatalf("expected ConflictError, got %T %v", err, err)
 	}
 	assertFileContent(t, target, "# User edit\n")

@@ -618,8 +618,7 @@ func captureChromiumTile(ctx context.Context, req CaptureRequest, bounds Bounds)
 		return nil
 	}))
 	if err != nil {
-		var captureErr *Error
-		if errors.As(err, &captureErr) {
+		if captureErr, ok := errors.AsType[*Error](err); ok {
 			return nil, captureErr
 		}
 		return nil, wrapCaptureError("capture_tile", err)

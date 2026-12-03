@@ -30,8 +30,7 @@ func runCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	invocation, err := parseCLI(args)
 	if err != nil {
 		opts := defaultOutputOptions()
-		var parseErr cliParseError
-		if errors.As(err, &parseErr) {
+		if parseErr, ok := errors.AsType[cliParseError](err); ok {
 			opts = parseErr.Output
 			_ = normalizeOutputOptions(&opts)
 		}

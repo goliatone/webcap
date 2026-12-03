@@ -121,8 +121,7 @@ func wrapCaptureError(operation string, err error) error {
 	if err == nil {
 		return nil
 	}
-	var captureErr *Error
-	if errors.As(err, &captureErr) {
+	if captureErr, ok := errors.AsType[*Error](err); ok {
 		if captureErr.Operation == "" {
 			captureErr.Operation = strings.TrimSpace(operation)
 		}

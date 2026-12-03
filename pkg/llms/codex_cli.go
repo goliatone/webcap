@@ -94,8 +94,7 @@ func (p *CodexCLIProvider) CompareImages(ctx context.Context, req Request) (Resp
 
 func codexExecutionError(options CodexCLIOptions, args []string, stdout, stderr string, cause error, ctxErr error, defaultExitCode int) *ExecutionError {
 	exitCode := defaultExitCode
-	var exitErr *exec.ExitError
-	if errors.As(cause, &exitErr) {
+	if exitErr, ok := errors.AsType[*exec.ExitError](cause); ok {
 		exitCode = exitErr.ExitCode()
 	}
 	timedOut := errors.Is(ctxErr, context.DeadlineExceeded)

@@ -1,10 +1,24 @@
 # Changelog
 
+# [0.10.0](https://github.com/goliatone/webcap/compare/v0.9.2...v0.10.0) - (2026-12-03)
+
+## <!-- 16 -->➕ Add
+
+- Better review and QA gallery ([c3b22a5](https://github.com/goliatone/webcap/commit/c3b22a51ae4cfa538ffb084bbcc99d5d6219f85b))  - (goliatone)
+
+## <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Code quality ([d5495a0](https://github.com/goliatone/webcap/commit/d5495a07d14d9278231dc1425db01cc36ffe4f25))  - (goliatone)
+
 # [0.9.2](https://github.com/goliatone/webcap/compare/v0.9.1...v0.9.2) - (2026-09-13)
 
 ## <!-- 1 -->🐛 Bug Fixes
 
 - Goreleaser setup ([a9c5006](https://github.com/goliatone/webcap/commit/a9c500634ebdc28b73f23b347b7f54231fcd99b5))  - (goliatone)
+
+## <!-- 12 -->🔖 Releases
+
+- V0.9.2 ([daf3f0e](https://github.com/goliatone/webcap/commit/daf3f0ef52502bc04b9c65d0cad5c8c1467d45c8))  - (goliatone)
 
 # [0.9.1](https://github.com/goliatone/webcap/compare/v0.9.0...v0.9.1) - (2026-06-01)
 

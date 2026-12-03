@@ -333,6 +333,7 @@ func errorToolResult(toolName string, err error) (callToolResult, error) {
 	var partialErr *pkgwebcap.PartialCaptureError
 	if errors.As(err, &partialErr) {
 		structured["code"] = string(pkgwebcap.CodePartialCapture)
+		structured["operation"] = partialErr.Operation
 		structured["failed_tile_index"] = partialErr.FailedTileIndex
 		structured["completed_count"] = partialErr.CompletedCount
 		structured["total_count"] = partialErr.TotalCount

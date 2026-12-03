@@ -17,7 +17,7 @@ func TestParseSemanticProviderResponseFallbacks(t *testing.T) {
 	if len(warnings) == 0 {
 		t.Fatal("expected parse warning")
 	}
-	if payload.Summary != "plain text summary" || payload.Verdict != SemanticDiffVerdictInconclusive || payload.Severity != SemanticDiffSeverityInfo {
+	if payload.Summary != "Provider returned an invalid semantic diff response." || payload.Verdict != SemanticDiffVerdictInconclusive || payload.Severity != SemanticDiffSeverityInfo {
 		t.Fatalf("unexpected fallback payload: %#v", payload)
 	}
 

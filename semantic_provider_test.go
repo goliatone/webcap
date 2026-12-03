@@ -98,7 +98,7 @@ func TestLLMSSemanticDiffProviderMapsHTTPDiagnostics(t *testing.T) {
 		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: 429,
-				Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"slow down","type":"rate_limit_error","code":"rate_limit_exceeded"}}`)),
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"slow down, Authorization: Bearer test-key","type":"rate_limit_error","code":"rate_limit_exceeded"}}`)),
 				Header: http.Header{
 					"Retry-After":  []string{"30"},
 					"X-Request-Id": []string{"req-semantic"},
@@ -118,6 +118,9 @@ func TestLLMSSemanticDiffProviderMapsHTTPDiagnostics(t *testing.T) {
 	warning := errorWarning(err)
 	if warning.Code != string(CodeProviderRateLimited) || warning.Metadata["request_id"] != "req-semantic" {
 		t.Fatalf("expected warning metadata to preserve provider diagnostics, got %#v", warning)
+	}
+	if strings.Contains(fmt.Sprint(warning), "test-key") || warning.Metadata["body_excerpt"] != nil || warning.Metadata["error_message"] != nil {
+		t.Fatal("workflow warning exposed raw provider diagnostics")
 	}
 }
 

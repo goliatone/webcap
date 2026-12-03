@@ -3,6 +3,7 @@ package webcap
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 
 	"github.com/goliatone/webcap/pkg/llms"
@@ -89,38 +90,46 @@ func mapLLMSError(err error) error {
 			WithMetadata("timed_out", executionErr.TimedOut).
 			WithMetadata("cancelled", executionErr.Cancelled)
 	}
+	networkErr, _ := errors.AsType[net.Error](err)
 	message := strings.ToLower(strings.TrimSpace(err.Error()))
 	switch {
 	case strings.Contains(message, "api key is required"):
-		return newCaptureError(CodeProviderAuth, "resolve_semantic_provider_credentials", err.Error(), err)
-	case strings.Contains(message, "timed out") || strings.Contains(message, "deadline exceeded"):
+		return newCaptureError(CodeProviderAuth, "resolve_semantic_provider_credentials", "semantic provider API key is required", err)
+	case errors.Is(err, context.DeadlineExceeded), networkErr != nil && networkErr.Timeout(),
+		strings.Contains(message, "timed out"), strings.Contains(message, "deadline exceeded"):
 		return newCaptureError(CodeProviderTimeout, "semantic_llms_provider", "semantic provider timed out", err)
-	default:
-		return wrapCaptureError("semantic_llms_provider", err)
 	}
+	if transportErr, ok := errors.AsType[*llms.HTTPTransportError](err); ok {
+		return newCaptureError(CodeCapture, "semantic_llms_provider", transportErr.Error(), err)
+	}
+	return newCaptureError(CodeCapture, "semantic_llms_provider", "semantic provider request failed", err)
 }
 
 func semanticProviderHTTPError(err *llms.ProviderHTTPError) *Error {
 	code := semanticProviderHTTPCode(err)
-	message := semanticProviderHTTPMessage(code, err)
+	metadata := err.Metadata()
+	message := semanticProviderHTTPMessage(code, err.Provider, metadata["retry_after"])
 	captureErr := newCaptureError(code, "semantic_llms_provider", message, err)
-	for key, value := range err.Metadata() {
+	for key, value := range metadata {
 		captureErr = captureErr.WithMetadata(key, value)
 	}
 	return captureErr
 }
 
 func semanticProviderHTTPCode(err *llms.ProviderHTTPError) ErrorCode {
-	errorText := strings.ToLower(strings.Join([]string{err.ErrorType, err.ErrorCode, err.ErrorMessage}, " "))
+	identifiers := strings.ToLower(err.ErrorType + " " + err.ErrorCode)
+	errorText := identifiers + " " + strings.ToLower(err.ErrorMessage)
 	switch {
-	case err.StatusCode == 429 || strings.Contains(errorText, "rate_limit"):
-		return CodeProviderRateLimited
-	case err.StatusCode == 413:
-		return CodeProviderPayloadTooLarge
-	case strings.Contains(errorText, "quota") || strings.Contains(errorText, "billing"):
-		return CodeProviderQuota
 	case err.StatusCode == 401:
 		return CodeProviderAuth
+	case err.StatusCode == 413:
+		return CodeProviderPayloadTooLarge
+	case strings.Contains(identifiers, "quota") || strings.Contains(identifiers, "billing"):
+		return CodeProviderQuota
+	case err.StatusCode == 429 || strings.Contains(errorText, "rate_limit"):
+		return CodeProviderRateLimited
+	case strings.Contains(errorText, "quota") || strings.Contains(errorText, "billing"):
+		return CodeProviderQuota
 	case err.StatusCode == 403:
 		return CodeProviderQuota
 	case err.StatusCode == 400:
@@ -132,15 +141,15 @@ func semanticProviderHTTPCode(err *llms.ProviderHTTPError) ErrorCode {
 	}
 }
 
-func semanticProviderHTTPMessage(code ErrorCode, err *llms.ProviderHTTPError) string {
-	provider := strings.TrimSpace(err.Provider)
+func semanticProviderHTTPMessage(code ErrorCode, provider, retryAfter string) string {
+	provider = strings.TrimSpace(provider)
 	if provider == "" {
 		provider = "provider"
 	}
 	switch code {
 	case CodeProviderRateLimited:
-		if err.RetryAfter != "" {
-			return provider + " rate limited the semantic diff request; retry after " + err.RetryAfter
+		if retryAfter != "" {
+			return provider + " rate limited the semantic diff request; retry after " + retryAfter
 		}
 		return provider + " rate limited the semantic diff request"
 	case CodeProviderAuth:

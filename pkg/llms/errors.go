@@ -60,9 +60,6 @@ func (e *ExecutionError) Error() string {
 	if e.Err != nil {
 		parts = append(parts, e.Err.Error())
 	}
-	if stderr := strings.TrimSpace(e.Stderr); stderr != "" {
-		parts = append(parts, stderr)
-	}
 	if len(parts) == 0 {
 		parts = append(parts, "execution failed")
 	}

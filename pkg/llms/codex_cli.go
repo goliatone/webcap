@@ -16,6 +16,8 @@ import (
 const (
 	defaultCodexCommand     = "codex"
 	defaultCodexStderrLimit = 4096
+	codexPipeWait           = 250 * time.Millisecond
+	maxCodexResultBytes     = 16 << 20
 )
 
 type CodexCLIProvider struct {
@@ -57,9 +59,11 @@ func (p *CodexCLIProvider) CompareImages(ctx context.Context, req Request) (Resp
 	}
 	// #nosec G204 -- this provider intentionally executes a user-configured Codex CLI with structured arguments.
 	cmd := exec.CommandContext(ctx, options.CommandPath, args...)
+	cmd.WaitDelay = codexPipeWait
 	cmd.Dir = options.WorkingDir
 	cmd.Stdin = strings.NewReader(req.Prompt)
-	var stdout, stderr bytes.Buffer
+	stdout := codexOutput{limit: maxCodexResultBytes}
+	stderr := codexOutput{limit: options.StderrLimit}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -67,23 +71,25 @@ func (p *CodexCLIProvider) CompareImages(ctx context.Context, req Request) (Resp
 	err = cmd.Run()
 	completedAt := time.Now().UTC()
 	timing := Timing{StartedAt: startedAt, CompletedAt: completedAt, Duration: completedAt.Sub(startedAt)}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Response{}, codexExecutionError(options, args, &stdout, &stderr, ctxErr, ctxErr, -1)
+	}
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return Response{}, codexExecutionError(options, args, stdout.String(), stderr.String(), ctxErr, ctxErr, -1)
-		}
-		return Response{}, codexExecutionError(options, args, stdout.String(), stderr.String(), err, nil, -1)
+		return Response{}, codexExecutionError(options, args, &stdout, &stderr, err, nil, -1)
 	}
 
-	raw, err := readCodexOutput(resultPath, stdout.String())
-	if err != nil {
-		return Response{}, codexExecutionError(options, args, stdout.String(), stderr.String(), err, nil, 0)
+	raw, err := readCodexOutput(resultPath, &stdout)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Response{}, codexExecutionError(options, args, &stdout, &stderr, ctxErr, ctxErr, 0)
 	}
-	warnings := codexWarnings(stderr.String(), options.StderrLimit)
+	if err != nil {
+		return Response{}, codexExecutionError(options, args, &stdout, &stderr, err, nil, 0)
+	}
 	return Response{
 		Provider: p.Name(),
 		Model:    FirstNonEmpty(req.Model, options.Model),
 		RawText:  raw,
-		Warnings: warnings,
+		Warnings: codexWarnings(&stderr),
 		Metadata: map[string]string{
 			"command": filepath.Base(options.CommandPath),
 		},
@@ -92,7 +98,7 @@ func (p *CodexCLIProvider) CompareImages(ctx context.Context, req Request) (Resp
 	}, nil
 }
 
-func codexExecutionError(options CodexCLIOptions, args []string, stdout, stderr string, cause error, ctxErr error, defaultExitCode int) *ExecutionError {
+func codexExecutionError(options CodexCLIOptions, args []string, stdout, stderr *codexOutput, cause error, ctxErr error, defaultExitCode int) *ExecutionError {
 	exitCode := defaultExitCode
 	if exitErr, ok := errors.AsType[*exec.ExitError](cause); ok {
 		exitCode = exitErr.ExitCode()
@@ -104,8 +110,8 @@ func codexExecutionError(options CodexCLIOptions, args []string, stdout, stderr 
 		Command:   options.CommandPath,
 		Args:      append([]string(nil), args...),
 		ExitCode:  exitCode,
-		Stdout:    limitString(strings.TrimSpace(stdout), options.StderrLimit),
-		Stderr:    limitString(strings.TrimSpace(stderr), options.StderrLimit),
+		Stdout:    stdout.excerpt(options.StderrLimit),
+		Stderr:    stderr.excerpt(options.StderrLimit),
 		TimedOut:  timedOut,
 		Cancelled: cancelled,
 		Err:       cause,
@@ -225,7 +231,7 @@ func writeCodexSchema(tempDir string) (string, error) {
 	return path, nil
 }
 
-func readCodexOutput(resultPath, stdout string) (string, error) {
+func readCodexOutput(resultPath string, stdout *codexOutput) (string, error) {
 	if strings.TrimSpace(resultPath) != "" {
 		if payload, err := readFileInRoot(resultPath); err == nil {
 			if text := strings.TrimSpace(string(payload)); text != "" {
@@ -235,7 +241,10 @@ func readCodexOutput(resultPath, stdout string) (string, error) {
 			return "", fmt.Errorf("read codex output file: %w", err)
 		}
 	}
-	if text := strings.TrimSpace(stdout); text != "" {
+	if stdout.truncated {
+		return "", errors.New("codex stdout exceeded the result size limit")
+	}
+	if text := strings.TrimSpace(stdout.buffer.String()); text != "" {
 		return text, nil
 	}
 	return "", fmt.Errorf("codex CLI produced no output")
@@ -249,6 +258,16 @@ func readFileInRoot(path string) ([]byte, error) {
 	defer func() {
 		_ = root.Close()
 	}()
+	info, err := root.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("codex output is not a regular file")
+	}
+	if info.Size() > maxCodexResultBytes {
+		return nil, errors.New("codex output file exceeded the result size limit")
+	}
 	file, err := root.Open(name)
 	if err != nil {
 		return nil, err
@@ -256,7 +275,11 @@ func readFileInRoot(path string) ([]byte, error) {
 	defer func() {
 		_ = file.Close()
 	}()
-	return io.ReadAll(file)
+	payload, err := io.ReadAll(io.LimitReader(file, maxCodexResultBytes+1))
+	if len(payload) > maxCodexResultBytes {
+		return nil, errors.New("codex output file exceeded the result size limit")
+	}
+	return payload, err
 }
 
 func openPathRoot(path string) (*os.Root, string, error) {
@@ -268,15 +291,35 @@ func openPathRoot(path string) (*os.Root, string, error) {
 	return root, filepath.Base(path), nil
 }
 
-func codexWarnings(stderr string, limit int) []Warning {
-	stderr = strings.TrimSpace(stderr)
-	if stderr == "" {
+func codexWarnings(stderr *codexOutput) []Warning {
+	if !stderr.truncated && len(bytes.TrimSpace(stderr.buffer.Bytes())) == 0 {
 		return nil
 	}
 	return []Warning{{
 		Code:    "codex_cli_stderr",
-		Message: limitString(stderr, limit),
+		Message: "Codex CLI wrote diagnostic output to stderr",
 	}}
+}
+
+type codexOutput struct {
+	buffer    bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (o *codexOutput) Write(p []byte) (int, error) {
+	remaining := min(len(p), o.limit-o.buffer.Len())
+	_, _ = o.buffer.Write(p[:remaining])
+	o.truncated = o.truncated || remaining < len(p)
+	return len(p), nil
+}
+
+func (o *codexOutput) excerpt(limit int) string {
+	text := strings.TrimSpace(o.buffer.String())
+	if o.truncated && len(text) <= limit && limit > 3 {
+		text += "..."
+	}
+	return limitString(text, limit)
 }
 
 func limitString(value string, limit int) string {

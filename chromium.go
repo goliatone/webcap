@@ -567,7 +567,7 @@ func captureChromiumTiles(ctx context.Context, req CaptureRequest, target Bounds
 		return nil, err
 	}
 	for idx := range tiling.Tiles {
-		payload, captureErr := captureChromiumTile(ctx, req, tiling.Tiles[idx].SourceBounds)
+		payload, captureErr := captureChromiumTile(ctx, tiling.Tiles[idx].SourceBounds)
 		if captureErr != nil {
 			tiling.Tiles[idx].Status = CaptureTileFailed
 			tiling.Tiles[idx].Error = captureErr.Error()
@@ -597,7 +597,7 @@ func captureChromiumTiles(ctx context.Context, req CaptureRequest, target Bounds
 	return tiling, nil
 }
 
-func captureChromiumTile(ctx context.Context, req CaptureRequest, bounds Bounds) ([]byte, error) {
+func captureChromiumTile(ctx context.Context, bounds Bounds) ([]byte, error) {
 	var payload []byte
 	err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
 		screenshot, err := page.CaptureScreenshot().
@@ -608,7 +608,7 @@ func captureChromiumTile(ctx context.Context, req CaptureRequest, bounds Bounds)
 				Y:      bounds.Y,
 				Width:  bounds.Width,
 				Height: bounds.Height,
-				Scale:  req.Viewport.ScaleFactor,
+				Scale:  1, // Device metrics already apply the requested scale.
 			}).
 			Do(ctx)
 		if err != nil {

@@ -26,7 +26,7 @@ func parseSemanticProviderResponse(raw string) (semanticParsePayload, []CaptureW
 	var payload semanticParsePayload
 	if err := json.Unmarshal([]byte(jsonText), &payload); err != nil {
 		return semanticParsePayload{
-			Summary:  raw,
+			Summary:  "Provider returned an invalid semantic diff response.",
 			Verdict:  SemanticDiffVerdictInconclusive,
 			Severity: SemanticDiffSeverityInfo,
 		}, []CaptureWarning{{Code: string(CodeCapture), Message: "semantic provider response was not parseable JSON"}}

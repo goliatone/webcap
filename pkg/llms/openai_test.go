@@ -131,7 +131,8 @@ func TestOpenAIProviderReportsHTTPError(t *testing.T) {
 	if httpErr.ErrorType != "rate_limit_error" || httpErr.ErrorCode != "rate_limit_exceeded" || !strings.Contains(httpErr.BodyExcerpt, "slow down") {
 		t.Fatalf("expected parsed provider body, got %#v", httpErr)
 	}
-	if strings.Contains(httpErr.Error(), "test-key") || strings.Contains(httpErr.Metadata()["body_excerpt"], "Authorization") {
+	metadata := httpErr.Metadata()
+	if strings.Contains(httpErr.Error(), "test-key") || metadata["body_excerpt"] != "" || metadata["error_message"] != "" {
 		t.Fatalf("HTTP diagnostics leaked sensitive request data: %v %#v", httpErr, httpErr.Metadata())
 	}
 }

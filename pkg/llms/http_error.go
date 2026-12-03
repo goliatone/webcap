@@ -3,14 +3,16 @@ package llms
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
-	"sort"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const providerHTTPBodyLimit = 2048
+
+var providerDiagnosticID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
 type ProviderHTTPError struct {
 	Provider      string
@@ -29,6 +31,10 @@ type ProviderHTTPError struct {
 }
 
 func NewProviderHTTPError(provider string, resp *http.Response, body []byte) *ProviderHTTPError {
+	return newProviderHTTPError(provider, resp, body, "")
+}
+
+func newProviderHTTPError(provider string, resp *http.Response, body []byte, credential string) *ProviderHTTPError {
 	statusCode := 0
 	status := ""
 	headers := http.Header{}
@@ -50,6 +56,7 @@ func NewProviderHTTPError(provider string, resp *http.Response, body []byte) *Pr
 		BodyTruncated: len(strings.TrimSpace(string(body))) > providerHTTPBodyLimit,
 	}
 	err.parseBody(body)
+	err.excludeCredential(credential)
 	return err
 }
 
@@ -62,17 +69,19 @@ func (e *ProviderHTTPError) Error() string {
 		provider = "provider"
 	}
 	message := fmt.Sprintf("%s returned HTTP %d", provider, e.StatusCode)
-	if e.ErrorCode != "" {
+	if providerDiagnosticID.MatchString(e.ErrorCode) {
 		message += " (" + e.ErrorCode + ")"
-	} else if e.ErrorType != "" {
+	} else if providerDiagnosticID.MatchString(e.ErrorType) {
 		message += " (" + e.ErrorType + ")"
 	}
-	if e.RetryAfter != "" {
+	if validRetryAfter(e.RetryAfter) {
 		message += "; retry_after=" + e.RetryAfter
 	}
 	return message
 }
 
+// Metadata returns structured diagnostics suitable for user-facing output.
+// BodyExcerpt and ErrorMessage are raw provider text for explicit inspection.
 func (e *ProviderHTTPError) Metadata() map[string]string {
 	if e == nil {
 		return map[string]string{}
@@ -81,26 +90,63 @@ func (e *ProviderHTTPError) Metadata() map[string]string {
 		"provider":       e.Provider,
 		"status_code":    strconv.Itoa(e.StatusCode),
 		"status_class":   e.StatusClass,
-		"body_excerpt":   e.BodyExcerpt,
 		"body_truncated": strconv.FormatBool(e.BodyTruncated),
 	}
-	if e.RetryAfter != "" {
+	if validRetryAfter(e.RetryAfter) {
 		out["retry_after"] = e.RetryAfter
 	}
-	if e.RequestID != "" {
-		out["request_id"] = e.RequestID
+	for key, value := range map[string]string{"request_id": e.RequestID, "error_type": e.ErrorType, "error_code": e.ErrorCode} {
+		if providerDiagnosticID.MatchString(value) {
+			out[key] = value
+		}
 	}
-	if e.ErrorType != "" {
-		out["error_type"] = e.ErrorType
+	for key, value := range e.RateLimit {
+		if validRateLimitKey(key) && validRateLimitValue(value) {
+			out[key] = value
+		}
 	}
-	if e.ErrorCode != "" {
-		out["error_code"] = e.ErrorCode
-	}
-	if e.ErrorMessage != "" {
-		out["error_message"] = e.ErrorMessage
-	}
-	maps.Copy(out, e.RateLimit)
 	return out
+}
+
+func (e *ProviderHTTPError) excludeCredential(credential string) {
+	if credential == "" {
+		return
+	}
+	for _, value := range []*string{&e.RetryAfter, &e.RequestID, &e.ErrorType, &e.ErrorCode} {
+		if strings.Contains(*value, credential) {
+			*value = ""
+		}
+	}
+	normalizedCredential := strings.ReplaceAll(strings.ToLower(credential), "-", "_")
+	for key, value := range e.RateLimit {
+		if strings.Contains(key, normalizedCredential) || strings.Contains(value, credential) {
+			delete(e.RateLimit, key)
+		}
+	}
+}
+
+func validRetryAfter(value string) bool {
+	if _, err := strconv.ParseUint(value, 10, 64); err == nil {
+		return true
+	}
+	_, err := http.ParseTime(value)
+	return err == nil
+}
+
+func validRateLimitKey(key string) bool {
+	return providerDiagnosticID.MatchString(key) &&
+		(strings.HasPrefix(key, "x_ratelimit_") || strings.HasPrefix(key, "anthropic_ratelimit_"))
+}
+
+func validRateLimitValue(value string) bool {
+	if _, err := strconv.ParseUint(value, 10, 64); err == nil {
+		return true
+	}
+	if _, err := time.ParseDuration(value); err == nil {
+		return true
+	}
+	_, err := time.Parse(time.RFC3339, value)
+	return err == nil
 }
 
 func (e *ProviderHTTPError) parseBody(body []byte) {
@@ -168,14 +214,5 @@ func safeRateLimitHeaders(headers http.Header) map[string]string {
 	if len(out) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(out))
-	for key := range out {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	sorted := make(map[string]string, len(out))
-	for _, key := range keys {
-		sorted[key] = out[key]
-	}
-	return sorted
+	return out
 }

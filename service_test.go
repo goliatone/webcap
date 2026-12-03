@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -271,6 +273,70 @@ func TestServiceCaptureBatchReturnsAccumulatedPartialResult(t *testing.T) {
 	}
 }
 
+func TestServiceCaptureReturnsPartialResultOnTileWriteFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		metadataBlocked bool
+	}{
+		{name: "persist partial metadata"},
+		{name: "return partial result when metadata is blocked", metadataBlocked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			output := filepath.Join(dir, "capture.png")
+			metadata := output + ".json"
+			if err := os.Mkdir(tileOutputPath(output, 1), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.metadataBlocked {
+				if err := os.Mkdir(metadata, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			engineResult := tiledEngineResult([]byte("first"), []byte("second"))
+			engineResult.Tiling.Tiles = append(engineResult.Tiling.Tiles, CaptureTile{Index: 2, Status: CaptureTileCompleted, Bytes: []byte("third")})
+			result, err := NewService(stubEngine{result: engineResult}).Capture(t.Context(), CaptureRequest{
+				URL: "http://localhost:3000", FullPage: true, OutputPath: output, OversizePolicy: OversizePolicyTile,
+				Tile: CaptureTileOptions{Stitch: true},
+			})
+			partial, ok := errors.AsType[*PartialCaptureError](err)
+			if !ok || partial.Operation != "write_tiles" || partial.CompletedCount != 1 ||
+				partial.TotalCount != 3 || partial.FailedTileIndex != 1 || partial.Result == nil {
+				t.Fatalf("expected partial write error, got %v", err)
+			}
+			assertPersistedTileProgress(t, result, output, tc.metadataBlocked)
+		})
+	}
+}
+
+func assertPersistedTileProgress(t *testing.T, result CaptureResult, output string, metadataBlocked bool) {
+	t.Helper()
+	tiling := result.Tiling
+	if tiling.Status != CaptureTilingPartial || tiling.FailedCount != 1 || tiling.Tiles[1].Status != CaptureTileFailed ||
+		tiling.Tiles[1].Error == "" || tiling.Tiles[2].Status != CaptureTilePending || tiling.Tiles[2].OutputPath != "" {
+		t.Fatalf("incorrect persisted tile states: %+v", tiling)
+	}
+	first, err := os.ReadFile(tileOutputPath(output, 0))
+	if err != nil || string(first) != "first" {
+		t.Fatalf("first tile was lost: %q, %v", first, err)
+	}
+	if metadataBlocked {
+		if result.MetadataPath != "" || tiling.MetadataPath != "" || len(result.Warnings) == 0 {
+			t.Fatal("partial result should report the missing metadata")
+		}
+		return
+	}
+	saved, err := os.ReadFile(result.MetadataPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted CaptureResult
+	if err := json.Unmarshal(saved, &persisted); err != nil || persisted.Tiling == nil ||
+		persisted.Tiling.CompletedCount != 1 || persisted.Tiling.Tiles[1].Status != CaptureTileFailed {
+		t.Fatalf("bad partial metadata: %v", err)
+	}
+}
+
 func TestServiceCaptureStitchesTiles(t *testing.T) {
 	left := pngBytes(t, color.RGBA{R: 255, A: 255})
 	right := pngBytes(t, color.RGBA{B: 255, A: 255})
@@ -351,6 +417,21 @@ func TestServiceCaptureRejectsOversizedStitchedOutputBeforeAllocation(t *testing
 	})
 	if err == nil {
 		t.Fatal("expected max stitched pixels error")
+	}
+}
+
+func TestStitchFillsFractionalScaleBoundary(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	src.SetRGBA(1, 1, color.RGBA{B: 255, A: 255})
+	dst := image.NewRGBA(image.Rect(0, 0, 3, 3))
+	if err := drawStitchedTile(dst, dst.Bounds(), src, image.Point{}); err != nil {
+		t.Fatal(err)
+	}
+	want := color.RGBA{B: 255, A: 255}
+	for _, point := range []image.Point{{X: 2, Y: 1}, {X: 1, Y: 2}, {X: 2, Y: 2}} {
+		if got := dst.RGBAAt(point.X, point.Y); got != want {
+			t.Errorf("unfilled fractional boundary at %v: got %v, want %v", point, got, want)
+		}
 	}
 }
 

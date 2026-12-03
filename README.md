@@ -260,7 +260,9 @@ result, err := service.SemanticDiff(ctx, webcap.SemanticDiffRequest{
 })
 ```
 
-`NewService` and `NewServiceWithOptions` include the shipped `openai`, `anthropic`, and `codex-cli` providers by default. Register standalone LLM providers through `pkg/llms.Options.Providers`; `SemanticDiffOptions.Providers` remains available for direct `webcap.SemanticDiffProvider` implementations and overrides any adapted LLM provider with the same normalized name:
+`NewService` and `NewServiceWithOptions` include the shipped `openai`, `anthropic`, and `codex-cli` providers by default. Public diagnostics include structured details such as HTTP status, retry timing, and request IDs. A successful Codex run that writes to stderr adds a generic warning. Go callers can inspect raw HTTP or process failure details explicitly through `llms.ProviderHTTPError` or `llms.ExecutionError`.
+
+Register standalone LLM providers through `pkg/llms.Options.Providers`. Direct `webcap.SemanticDiffProvider` implementations in `SemanticDiffOptions.Providers` override adapted providers with the same normalized name.
 
 ```go
 service := webcap.NewServiceWithOptions(nil, webcap.Options{

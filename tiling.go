@@ -39,7 +39,11 @@ func scaledPixels(width, height, scale float64) int64 {
 	if scale <= 0 {
 		scale = defaultScaleFactor
 	}
-	return int64(math.Ceil(width * height * scale * scale))
+	pixels := math.Ceil(width*scale) * math.Ceil(height*scale)
+	if math.IsNaN(pixels) || pixels >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return int64(pixels)
 }
 
 func targetExceedsLimits(target Bounds, limits CaptureTileLimits) bool {
@@ -53,6 +57,9 @@ func targetExceedsLimits(target Bounds, limits CaptureTileLimits) bool {
 func planTiles(target Bounds, options CaptureTileOptions, scale float64) (*CaptureTiling, error) {
 	options = effectiveTileOptions(options)
 	target = normalizeTileTarget(target)
+	if scale <= 0 {
+		scale = defaultScaleFactor
+	}
 	limits := CaptureTileLimits{
 		MaxWidth:          options.MaxWidth,
 		MaxHeight:         options.MaxHeight,
@@ -66,20 +73,26 @@ func planTiles(target Bounds, options CaptureTileOptions, scale float64) (*Captu
 		return nil, newOversizeError("plan_tiles", "", target, limits, OversizePolicyTile)
 	}
 
-	stepX := float64(options.MaxWidth - options.Overlap)
-	stepY := float64(options.MaxHeight - options.Overlap)
-	if stepX <= 0 || stepY <= 0 {
-		return nil, newCaptureError(CodeValidation, "plan_tiles", "tile overlap must leave positive tile steps", nil)
+	overlap := float64(options.Overlap)
+	minWidth := math.Min(target.Width, overlap+1)
+	minHeight := math.Min(target.Height, overlap+1)
+	if scaledPixels(minWidth, minHeight, scale) > limits.MaxPixels {
+		return nil, newCaptureError(CodeOversize, "plan_tiles", "tile pixel budget cannot fit the requested scale and overlap", nil).
+			WithMetadata("target_bounds", target).
+			WithMetadata("limits", limits)
 	}
+	maxWidth, maxHeight := tileDimensions(target, limits, minWidth, minHeight)
+	stepX := math.Max(1, maxWidth-overlap)
+	stepY := math.Max(1, maxHeight-overlap)
 
 	var tiles []CaptureTile
 	index := 0
 	for row, y := 0, target.Y; y < target.Y+target.Height; row, y = row+1, y+stepY {
 		sourceTop := y
-		sourceBottom := math.Min(target.Y+target.Height, y+float64(options.MaxHeight))
+		sourceBottom := math.Min(target.Y+target.Height, y+maxHeight)
 		for column, x := 0, target.X; x < target.X+target.Width; column, x = column+1, x+stepX {
 			sourceLeft := x
-			sourceRight := math.Min(target.X+target.Width, x+float64(options.MaxWidth))
+			sourceRight := math.Min(target.X+target.Width, x+maxWidth)
 			source := Bounds{
 				X:      sourceLeft,
 				Y:      sourceTop,
@@ -138,4 +151,38 @@ func planTiles(target Bounds, options CaptureTileOptions, scale float64) (*Captu
 		TileCount:    len(tiles),
 		Tiles:        tiles,
 	}, nil
+}
+
+func tileSpanForPixelBudget(otherSpan float64, limits CaptureTileLimits) float64 {
+	deviceSpan := math.Ceil(otherSpan * limits.ScaleFactor)
+	maxDeviceSpan := math.Floor(float64(limits.MaxPixels) / deviceSpan)
+	return math.Floor(maxDeviceSpan / limits.ScaleFactor)
+}
+
+func tileDimensions(target Bounds, limits CaptureTileLimits, minWidth, minHeight float64) (float64, float64) {
+	width := math.Min(target.Width, float64(limits.MaxWidth))
+	height := math.Min(target.Height, float64(limits.MaxHeight))
+	if scaledPixels(width, height, limits.ScaleFactor) <= limits.MaxPixels {
+		return width, height
+	}
+
+	wide := math.Min(width, tileSpanForPixelBudget(minHeight, limits))
+	tall := math.Min(height, tileSpanForPixelBudget(minWidth, limits))
+	balanced := math.Floor(math.Floor(math.Sqrt(float64(limits.MaxPixels))) / limits.ScaleFactor)
+	balancedWidth := math.Min(width, math.Max(minWidth, balanced))
+	pairs := [3][2]float64{
+		{wide, math.Min(height, tileSpanForPixelBudget(wide, limits))},
+		{math.Min(width, tileSpanForPixelBudget(tall, limits)), tall},
+		{balancedWidth, math.Min(height, tileSpanForPixelBudget(balancedWidth, limits))},
+	}
+	overlap := float64(limits.Overlap)
+	best, bestCount := pairs[0], math.Inf(1)
+	for _, pair := range pairs {
+		columns := 1 + math.Ceil((target.Width-pair[0])/math.Max(1, pair[0]-overlap))
+		rows := 1 + math.Ceil((target.Height-pair[1])/math.Max(1, pair[1]-overlap))
+		if count := columns * rows; count < bestCount {
+			best, bestCount = pair, count
+		}
+	}
+	return best[0], best[1]
 }

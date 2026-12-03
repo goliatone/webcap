@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -145,8 +146,20 @@ func TestCaptureSectionValidationError(t *testing.T) {
 	}
 }
 
-func TestCapturePageAcceptsTileOptions(t *testing.T) {
-	capture := &fakeCaptureService{captureResult: sampleCaptureResult("/tmp/out.png")}
+func TestCaptureToolsReturnTileArtifactMetadata(t *testing.T) {
+	imageBytes := []byte("synthetic-tile-bytes")
+	captureResult := sampleCaptureResult("/tmp/out.png")
+	captureResult.Artifact.Bytes = imageBytes
+	captureResult.Tiling = &pkgwebcap.CaptureTiling{
+		MetadataPath: "/tmp/out.png.json",
+		TileCount:    1,
+		Tiles: []pkgwebcap.CaptureTile{{
+			OutputPath: "/tmp/out.tile-0000.png",
+			Bytes:      imageBytes,
+			Status:     pkgwebcap.CaptureTileCompleted,
+		}},
+	}
+	capture := &fakeCaptureService{captureResult: captureResult}
 	server, err := NewServer(Config{
 		Name:    "webcap",
 		Version: "0.1.0",
@@ -162,15 +175,32 @@ func TestCapturePageAcceptsTileOptions(t *testing.T) {
 	session := server.NewSession()
 	initializeSession(t, session)
 
-	resp := session.handle(context.Background(), []byte(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"capture_page","arguments":{"url":"http://localhost:3000","wait_for_function":" window.__webcapReady ","oversize_policy":"tile","tile":{"max_width":4096,"stitch":true}}}}`))
-	if resp == nil || resp.Error != nil {
-		t.Fatalf("tools/call returned protocol error: %#v", resp)
-	}
-	if capture.lastCapture.OversizePolicy != pkgwebcap.OversizePolicyTile || capture.lastCapture.Tile.MaxWidth != 4096 || !capture.lastCapture.Tile.Stitch {
-		t.Fatalf("tile options were not forwarded: %+v", capture.lastCapture)
-	}
-	if capture.lastCapture.WaitForFunction != "window.__webcapReady" {
-		t.Fatalf("wait_for_function was not forwarded: %+v", capture.lastCapture)
+	for tool, selector := range map[string]string{"capture_page": "", "capture_section": "#tall"} {
+		t.Run(tool, func(t *testing.T) {
+			args := fmt.Sprintf(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":%q,"arguments":{"url":"http://localhost:3000","selector":%q,"wait_for_function":" window.__webcapReady ","oversize_policy":"tile","tile":{"max_width":4096,"stitch":true}}}}`, tool, selector)
+			resp := session.handle(t.Context(), []byte(args))
+			if resp == nil || resp.Error != nil {
+				t.Fatalf("tools/call returned protocol error: %#v", resp)
+			}
+			req := capture.lastCapture
+			if req.OversizePolicy != pkgwebcap.OversizePolicyTile || req.Tile.MaxWidth != 4096 || !req.Tile.Stitch ||
+				req.Selector != selector || req.WaitForFunction != "window.__webcapReady" {
+				t.Fatalf("capture options were not forwarded: %+v", req)
+			}
+			result, ok := resp.Result.(callToolResult)
+			if !ok || result.IsError {
+				t.Fatalf("unexpected result: %#v", resp.Result)
+			}
+			structured, ok := result.StructuredContent.(captureToolResult)
+			if !ok || structured.Tiling == nil || structured.Tiling.TileCount != 1 ||
+				structured.Tiling.MetadataPath != "/tmp/out.png.json" || structured.Tiling.Tiles[0].OutputPath != "/tmp/out.tile-0000.png" {
+				t.Fatalf("missing tile metadata: %#v", result.StructuredContent)
+			}
+			payload, err := json.Marshal(result)
+			if err != nil || bytes.Contains(payload, []byte(base64.StdEncoding.EncodeToString(imageBytes))) {
+				t.Fatalf("invalid artifact-only result: %s, err=%v", payload, err)
+			}
+		})
 	}
 }
 
@@ -222,6 +252,50 @@ func TestCapturePageForwardsAuthAndGuards(t *testing.T) {
 	}
 	if len(structured.Guards) != 1 || structured.Guards[0].Kind != "expect_url" || structured.Guards[0].Status != "passed" {
 		t.Fatalf("structured result missing guard outcomes: %#v", structured.Guards)
+	}
+}
+
+func TestCaptureToolsReportPartialTileWrites(t *testing.T) {
+	capture := sampleCaptureResult("/tmp/out.png")
+	capture.Tiling = &pkgwebcap.CaptureTiling{
+		Status: pkgwebcap.CaptureTilingPartial, TileCount: 2, CompletedCount: 1, FailedCount: 1,
+		Tiles: []pkgwebcap.CaptureTile{
+			{Index: 0, Status: pkgwebcap.CaptureTileCompleted, OutputPath: "/tmp/out.tile-0000.png"},
+			{Index: 1, Status: pkgwebcap.CaptureTileFailed, Error: "write output file failed"},
+		},
+	}
+	partial := (&pkgwebcap.PartialCaptureError{
+		Operation: "write_tiles", CompletedCount: 1, TotalCount: 2, FailedTileIndex: 1,
+	}).WithResult(capture)
+	server := mustTestServer(t)
+	server.capture = &fakeCaptureService{captureErr: partial, batchErr: partial}
+	session := server.NewSession()
+	initializeSession(t, session)
+	for tool, args := range map[string]string{
+		"capture_page":     `{"url":"http://localhost:3000"}`,
+		"capture_section":  `{"url":"http://localhost:3000","selector":"#tall"}`,
+		"capture_manifest": `{"manifest_path":"fixture.yaml"}`,
+	} {
+		t.Run(tool, func(t *testing.T) {
+			request := fmt.Sprintf(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, tool, args)
+			resp := session.handle(t.Context(), []byte(request))
+			if resp == nil || resp.Error != nil {
+				t.Fatalf("tools/call returned protocol error: %#v", resp)
+			}
+			result, ok := resp.Result.(callToolResult)
+			if !ok || !result.IsError {
+				t.Fatalf("expected a tool error, got %#v", resp.Result)
+			}
+			details, ok := result.StructuredContent.(map[string]any)
+			if !ok || details["code"] != string(pkgwebcap.CodePartialCapture) || details["operation"] != "write_tiles" ||
+				details["completed_count"] != 1 || details["failed_tile_index"] != 1 {
+				t.Fatalf("partial tile progress was lost: %#v", result.StructuredContent)
+			}
+			captured, ok := details["result"].(captureToolResult)
+			if !ok || captured.Tiling == nil || captured.Tiling.Tiles[0].OutputPath != "/tmp/out.tile-0000.png" {
+				t.Fatalf("persisted tile was lost: %#v", details["result"])
+			}
+		})
 	}
 }
 

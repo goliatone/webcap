@@ -147,7 +147,7 @@ func TestCodexCLIProviderCapturesStderrWarning(t *testing.T) {
 	}
 	dir := t.TempDir()
 	fake := writeFakeCodex(t, dir, `#!/bin/sh
-echo "abcdef" >&2
+echo "Authorization: Bearer synthetic-codex-credential" >&2
 printf '{"summary":"ok","verdict":"no_meaningful_change","severity":"info"}\n'
 `)
 	provider := NewCodexCLIProvider(CodexCLIOptions{CommandPath: fake, StderrLimit: 4})
@@ -155,8 +155,9 @@ printf '{"summary":"ok","verdict":"no_meaningful_change","severity":"info"}\n'
 	if err != nil {
 		t.Fatalf("CompareImages returned error: %v", err)
 	}
-	if len(resp.Warnings) != 1 || resp.Warnings[0].Message != "a..." {
-		t.Fatalf("expected capped stderr warning, got %#v", resp.Warnings)
+	if len(resp.Warnings) != 1 || resp.Warnings[0].Code != "codex_cli_stderr" ||
+		resp.Warnings[0].Message != "Codex CLI wrote diagnostic output to stderr" {
+		t.Fatalf("expected safe stderr warning, got %#v", resp.Warnings)
 	}
 }
 
@@ -204,8 +205,11 @@ exit 7
 `)
 	provider = NewCodexCLIProvider(CodexCLIOptions{CommandPath: failing, StderrLimit: 10})
 	_, err = provider.CompareImages(context.Background(), Request{Prompt: "Compare", Images: []Image{{Path: "current.png"}}})
-	if err == nil || !strings.Contains(err.Error(), "bad args") {
-		t.Fatalf("expected nonzero stderr error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "exit code 7") {
+		t.Fatalf("expected nonzero exit code error, got %v", err)
+	}
+	if strings.Contains(err.Error(), "bad args") || strings.Contains(err.Error(), "stdout diagnostic payload") {
+		t.Fatal("formatted execution error included process output")
 	}
 	executionErr = nil
 	if !errors.As(err, &executionErr) || executionErr.ExitCode != 7 || executionErr.Stderr != "bad args" || executionErr.Stdout != "stdout ..." {
@@ -219,6 +223,41 @@ func TestCodexCLIProviderReturnsExecutionErrorForMissingBinary(t *testing.T) {
 	var executionErr *ExecutionError
 	if !errors.As(err, &executionErr) || executionErr.Command == "" || executionErr.ExitCode != -1 {
 		t.Fatalf("expected missing binary execution error, got err=%v exec=%#v", err, executionErr)
+	}
+}
+
+func TestCodexCLIProviderBoundsInheritedPipeWait(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fake uses POSIX sh")
+	}
+	fake := writeFakeCodex(t, t.TempDir(), `#!/bin/sh
+sleep 3 >&2 &
+printf '{"summary":"ok","verdict":"no_meaningful_change","severity":"info"}\n'
+`)
+	provider := NewCodexCLIProvider(CodexCLIOptions{CommandPath: fake})
+	start := time.Now()
+	_, err := provider.CompareImages(t.Context(), Request{Timeout: 150 * time.Millisecond, Images: []Image{{Path: "current.png"}}})
+	var executionErr *ExecutionError
+	if !errors.As(err, &executionErr) || !executionErr.TimedOut || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected a typed deadline error, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 2*time.Second {
+		t.Fatalf("execution waited for the inherited pipe: %v", elapsed)
+	}
+}
+
+func TestCodexOutputBoundsRetentionWithoutShortWrites(t *testing.T) {
+	output := codexOutput{limit: 8}
+	for _, chunk := range []string{"abc", "defghijkl", "overflow"} {
+		if n, err := output.Write([]byte(chunk)); n != len(chunk) || err != nil {
+			t.Fatalf("write returned %d, %v", n, err)
+		}
+	}
+	if got := output.excerpt(8); got != "abcde..." {
+		t.Fatalf("unexpected diagnostic excerpt: %q", got)
+	}
+	if _, err := readCodexOutput("", &output); err == nil {
+		t.Fatal("truncated stdout must not be used as the provider result")
 	}
 }
 

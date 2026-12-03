@@ -812,13 +812,17 @@ func TestRunSemanticDiffUsesDefaultBuiltInProvider(t *testing.T) {
 	}
 }
 
-func TestRunSemanticDiffJSONErrorIncludesProviderDiagnostics(t *testing.T) {
+func TestRunSemanticDiffJSONErrorIncludesSafeProviderDiagnostics(t *testing.T) {
+	const secret = "synthetic-provider-credential"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Retry-After", "45")
 		w.Header().Set("X-Request-Id", "req-cli")
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset-Tokens", "1m2s")
+		w.Header().Set("X-RateLimit-Unsafe", "Bearer "+secret)
 		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(`{"error":{"message":"slow down","type":"rate_limit_error","code":"rate_limit_exceeded"}}`))
+		_, _ = w.Write([]byte(`{"error":{"message":"slow down, Authorization: Bearer ` + secret + `","type":"rate_limit_error","code":"` + secret + `"}}`))
 	}))
 	defer server.Close()
 
@@ -827,40 +831,120 @@ func TestRunSemanticDiffJSONErrorIncludesProviderDiagnostics(t *testing.T) {
 	referencePath := filepath.Join(dir, "reference.png")
 	writeMainTestPNG(t, currentPath, color.NRGBA{R: 255, A: 255})
 	writeMainTestPNG(t, referencePath, color.NRGBA{B: 255, A: 255})
-	t.Setenv("OPENAI_API_KEY", "test-key")
 
-	var stdout, stderr bytes.Buffer
-	code := runCLI(context.Background(), []string{
-		"semantic-diff",
-		"--json",
-		"--provider", "openai",
-		"--model", "gpt-test",
-		"--openai-base-url", server.URL,
-		currentPath,
-		referencePath,
-	}, strings.NewReader(""), &stdout, &stderr)
-	if code == 0 {
-		t.Fatal("expected non-zero exit code")
+	for _, provider := range []string{"openai", "anthropic"} {
+		t.Run(provider, func(t *testing.T) {
+			t.Setenv(strings.ToUpper(provider)+"_API_KEY", secret)
+			var stdout, stderr bytes.Buffer
+			code := runCLI(context.Background(), []string{
+				"semantic-diff", "--json", "--provider", provider, "--model", "fixture",
+				"--" + provider + "-base-url", server.URL, currentPath, referencePath,
+			}, strings.NewReader(""), &stdout, &stderr)
+			if code == 0 || stdout.Len() != 0 {
+				t.Fatalf("expected a CLI failure without stdout, got status %d and stdout %q", code, stdout.String())
+			}
+			assertSafeProviderDiagnostics(t, provider, stderr.Bytes(), secret)
+		})
 	}
-	if stdout.Len() != 0 {
-		t.Fatalf("expected no stdout, got:\n%s", stdout.String())
-	}
+}
+
+func assertSafeProviderDiagnostics(t *testing.T, provider string, payload []byte, secret string) {
+	t.Helper()
 	var envelope struct {
 		Code     string         `json:"code"`
 		Message  string         `json:"message"`
 		Metadata map[string]any `json:"metadata"`
 	}
-	if err := json.Unmarshal(stderr.Bytes(), &envelope); err != nil {
-		t.Fatalf("stderr is not valid JSON: %v\n%s", err, stderr.String())
+	if err := json.Unmarshal(payload, &envelope); err != nil {
+		t.Fatalf("stderr is not valid JSON: %v", err)
 	}
 	if envelope.Code != string(pkgwebcap.CodeProviderRateLimited) || !strings.Contains(envelope.Message, "retry after 45") {
 		t.Fatalf("unexpected provider error envelope: %#v", envelope)
 	}
-	if envelope.Metadata["provider"] != "openai" || envelope.Metadata["status_code"] != "429" || envelope.Metadata["retry_after"] != "45" || envelope.Metadata["request_id"] != "req-cli" {
-		t.Fatalf("expected safe provider diagnostics, got %#v", envelope.Metadata)
+	for key, want := range map[string]string{
+		"provider": provider, "status_code": "429", "retry_after": "45", "request_id": "req-cli",
+		"error_type": "rate_limit_error", "x_ratelimit_remaining": "0", "x_ratelimit_reset_tokens": "1m2s",
+	} {
+		if got := envelope.Metadata[key]; got != want {
+			t.Errorf("metadata %s = %v, want %q", key, got, want)
+		}
 	}
-	if strings.Contains(stderr.String(), "test-key") || strings.Contains(stderr.String(), "Authorization") {
-		t.Fatalf("provider diagnostics leaked sensitive data:\n%s", stderr.String())
+	for _, forbidden := range []string{secret, "Authorization", "body_excerpt", "error_message", "x_ratelimit_unsafe"} {
+		if bytes.Contains(payload, []byte(forbidden)) {
+			t.Errorf("public provider diagnostics included %q", forbidden)
+		}
+	}
+}
+
+func TestRunSemanticDiffOmitsMalformedProviderOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fake uses POSIX sh")
+	}
+	dir := t.TempDir()
+	currentPath := filepath.Join(dir, "current.png")
+	referencePath := filepath.Join(dir, "reference.png")
+	metadataPath := filepath.Join(dir, "semantic.json")
+	writeMainTestPNG(t, currentPath, color.NRGBA{R: 255, A: 255})
+	writeMainTestPNG(t, referencePath, color.NRGBA{B: 255, A: 255})
+	fake := writeMainFakeCodex(t, dir, "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' 'Authorization: Bearer synthetic-malformed-secret'\n")
+	var stdout, stderr bytes.Buffer
+	code := runCLI(t.Context(), []string{"semantic-diff", "--json", "--provider", "codex-cli", "--model", "fixture",
+		"--codex-bin", fake, "--metadata", metadataPath, currentPath, referencePath}, strings.NewReader(""), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("semantic diff failed: %s", stderr.String())
+	}
+	saved, err := os.ReadFile(metadataPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, payload := range [][]byte{stdout.Bytes(), saved} {
+		var result pkgwebcap.SemanticDiffResult
+		if err := json.Unmarshal(payload, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Verdict != pkgwebcap.SemanticDiffVerdictInconclusive || len(result.Warnings) == 0 ||
+			bytes.Contains(payload, []byte("synthetic-malformed-secret")) || result.RawResponsePath != "" {
+			t.Fatal("expected an inconclusive result with a safe summary and warning")
+		}
+	}
+}
+
+func TestRunSemanticDiffHTTPFailures(t *testing.T) {
+	const secret = "synthetic-endpoint-credential"
+	t.Setenv("OPENAI_API_KEY", "fixture-api-key")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"quota exhausted"}}`)
+	}))
+	defer server.Close()
+	dead := httptest.NewServer(http.NotFoundHandler())
+	dead.Close()
+
+	dir := t.TempDir()
+	currentPath := filepath.Join(dir, "current.png")
+	referencePath := filepath.Join(dir, "reference.png")
+	writeMainTestPNG(t, currentPath, color.NRGBA{R: 255, A: 255})
+	writeMainTestPNG(t, referencePath, color.NRGBA{B: 255, A: 255})
+	tests := []struct {
+		name, url string
+		code      pkgwebcap.ErrorCode
+	}{
+		{"quota", server.URL, pkgwebcap.CodeProviderQuota},
+		{"transport", dead.URL + "/responses?token=" + secret, pkgwebcap.CodeCapture},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := runCLI(t.Context(), []string{"semantic-diff", "--json", "--provider", "openai", "--model", "fixture",
+				"--openai-base-url", test.url, currentPath, referencePath}, strings.NewReader(""), &stdout, &stderr)
+			var envelope struct {
+				Code string `json:"code"`
+			}
+			err := json.Unmarshal(stderr.Bytes(), &envelope)
+			if code == 0 || err != nil || envelope.Code != string(test.code) || strings.Contains(stderr.String(), secret) {
+				t.Fatalf("expected sanitized %s failure, got status %d, code %q, err %v", test.code, code, envelope.Code, err)
+			}
+		})
 	}
 }
 
@@ -875,31 +959,35 @@ func TestRunSemanticDiffUsesCodexCLIProvider(t *testing.T) {
 	writeMainTestPNG(t, referencePath, color.NRGBA{B: 255, A: 255})
 	fake := writeMainFakeCodex(t, dir, `#!/bin/sh
 cat >/dev/null
+printf '%s\n' 'Authorization: Bearer synthetic-codex-credential' >&2
 printf '{"summary":"CLI codex ok","verdict":"no_meaningful_change","severity":"info"}\n'
 `)
 
-	invocation, err := parseCLI([]string{
-		"semantic-diff",
+	metadataPath := filepath.Join(dir, "semantic.json")
+	var stdout, stderr bytes.Buffer
+	code := runCLI(context.Background(), []string{
+		"semantic-diff", "--json",
 		"--provider", "codex-cli",
 		"--model", "gpt-test",
 		"--codex-bin", fake,
-		"--metadata", filepath.Join(dir, "semantic.json"),
+		"--metadata", metadataPath,
 		currentPath,
 		referencePath,
-	})
+	}, strings.NewReader(""), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("CLI returned %d: %s", code, stderr.String())
+	}
+	metadata, err := os.ReadFile(metadataPath)
 	if err != nil {
-		t.Fatalf("parseCLI returned error: %v", err)
+		t.Fatalf("read semantic metadata: %v", err)
 	}
-
-	var runErr error
-	output := captureStdout(t, func() {
-		runErr = run(context.Background(), invocation)
-	})
-	if runErr != nil {
-		t.Fatalf("run returned error: %v", runErr)
-	}
-	if !strings.Contains(output, "CLI codex ok") {
-		t.Fatalf("expected codex semantic summary in output, got:\n%s", output)
+	for name, payload := range map[string]string{"CLI": stdout.String(), "metadata": string(metadata)} {
+		if !strings.Contains(payload, "CLI codex ok") || !strings.Contains(payload, "codex_cli_stderr") {
+			t.Errorf("%s missing semantic summary or warning: %s", name, payload)
+		}
+		if strings.Contains(payload, "synthetic-codex-credential") || strings.Contains(payload, "Authorization") {
+			t.Errorf("%s included raw Codex stderr", name)
+		}
 	}
 }
 

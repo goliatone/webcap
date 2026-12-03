@@ -94,3 +94,43 @@ func TestTargetExceedsLimitsUsesMaxPixelsBudget(t *testing.T) {
 		t.Fatal("expected max_pixels to trigger oversize preflight")
 	}
 }
+
+func TestPlanTilesSplitsToDevicePixelBudget(t *testing.T) {
+	tests := []struct {
+		name    string
+		target  Bounds
+		scale   float64
+		limit   int64
+		overlap int
+	}{
+		{"height split", Bounds{Width: 320, Height: 646}, 1, 100_000, 0},
+		{"both axes at device scale", Bounds{X: 12, Y: 8, Width: 300, Height: 330}, 2, 16_000, 20},
+		{"narrow target with overlap", Bounds{Width: 5, Height: 60}, 1, 75, 10},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := planTiles(tc.target, CaptureTileOptions{MaxPixels: tc.limit, Overlap: tc.overlap}, tc.scale)
+			if err != nil || len(plan.Tiles) < 2 {
+				t.Fatalf("expected a split within the pixel budget, got %v", err)
+			}
+			var area float64
+			for _, tile := range plan.Tiles {
+				src, dst := tile.SourceBounds, tile.DestinationBounds
+				if scaledPixels(src.Width, src.Height, tc.scale) > tc.limit || dst.Width <= 0 || dst.Height <= 0 {
+					t.Fatalf("invalid tile: %+v", tile)
+				}
+				area += dst.Width * dst.Height
+			}
+			if area != tc.target.Width*tc.target.Height {
+				t.Fatalf("destination tiles cover %v CSS pixels", area)
+			}
+		})
+	}
+}
+
+func TestPlanTilesRejectsBudgetTooSmallForOverlap(t *testing.T) {
+	_, err := planTiles(Bounds{Width: 80, Height: 80}, CaptureTileOptions{MaxPixels: 64, Overlap: 10}, 1)
+	if err == nil {
+		t.Fatal("expected a tiled budget too small to advance to fail")
+	}
+}

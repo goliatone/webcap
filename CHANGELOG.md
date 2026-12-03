@@ -1,10 +1,28 @@
 # Changelog
 
+# [0.12.0](https://github.com/goliatone/webcap/compare/v0.11.2...v0.12.0) - (2026-12-03)
+
+## <!-- 1 -->🐛 Bug Fixes
+
+- Show the report's generated time in the viewer's zone ([5cf6e01](https://github.com/goliatone/webcap/commit/5cf6e0104609167627930df087b5d874131b1491))  - (goliatone)
+
+## <!-- 16 -->➕ Add
+
+- Review and sign-off workflow in the QA report ([3ea9b28](https://github.com/goliatone/webcap/commit/3ea9b28a2a78f000cf0800a8dba6fcfaeef9adc9))  - (goliatone)
+
+## <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Browser test for the QA report review flow ([65d16c4](https://github.com/goliatone/webcap/commit/65d16c41af7640175ec707925a0043fa6e6cfa7c))  - (goliatone)
+
 # [0.11.2](https://github.com/goliatone/webcap/compare/v0.11.1...v0.11.2) - (2026-12-03)
 
 ## <!-- 1 -->🐛 Bug Fixes
 
 - Errors in tiling and services ([520580c](https://github.com/goliatone/webcap/commit/520580cb36096dbe042101eb362c2b76d68524d4))  - (goliatone)
+
+## <!-- 12 -->🔖 Releases
+
+- V0.11.2 ([79ca6dc](https://github.com/goliatone/webcap/commit/79ca6dc07e50764635542d17c02bf0e4a3f410f4))  - (goliatone)
 
 # [0.11.1](https://github.com/goliatone/webcap/compare/v0.11.0...v0.11.1) - (2026-12-03)
 

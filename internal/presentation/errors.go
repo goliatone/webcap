@@ -123,25 +123,17 @@ func writeAuthErrorDetails(w io.Writer, captureErr *pkgwebcap.Error) error {
 
 func writeAuthScriptDiagnostics(w io.Writer, script pkgwebcap.AuthScriptResult) error {
 	if script.Mode != "" {
-		if _, err := fmt.Fprintf(w, "Script: %s", script.Mode); err != nil {
-			return err
-		}
+		status := "Script: " + script.Mode
 		if script.ExitCode != 0 {
-			if _, err := fmt.Fprintf(w, " exit=%d", script.ExitCode); err != nil {
-				return err
-			}
+			status += fmt.Sprintf(" exit=%d", script.ExitCode)
 		}
 		if script.TimedOut {
-			if _, err := fmt.Fprint(w, " timed_out=true"); err != nil {
-				return err
-			}
+			status += " timed_out=true"
 		}
 		if script.Cancelled {
-			if _, err := fmt.Fprint(w, " cancelled=true"); err != nil {
-				return err
-			}
+			status += " cancelled=true"
 		}
-		if _, err := fmt.Fprintln(w); err != nil {
+		if _, err := fmt.Fprintln(w, status); err != nil {
 			return err
 		}
 	}

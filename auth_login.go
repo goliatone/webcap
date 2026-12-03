@@ -50,14 +50,14 @@ func LoginAuthState(ctx context.Context, req AuthLoginRequest, now time.Time) (A
 
 	scriptPath := req.ScriptPath
 	scriptMode := "custom"
-	cleanup := func() {}
 	if scriptPath == "" {
 		scriptMode = "embedded_go_admin"
-		scriptPath, cleanup, err = materializeDefaultLoginScript()
+		defaultScript, cleanup, err := materializeDefaultLoginScript()
 		if err != nil {
 			return result, err
 		}
 		defer cleanup()
+		scriptPath = defaultScript
 	} else if err := validateCustomScript(scriptPath); err != nil {
 		return result, err
 	}
@@ -177,7 +177,7 @@ func materializeDefaultLoginScript() (string, func(), error) {
 		_ = os.RemoveAll(dir)
 	}
 	path := filepath.Join(dir, "go_admin_login.sh")
-	if err := os.WriteFile(path, []byte(defaultGoAdminLoginScript), 0o700); err != nil {
+	if err := os.WriteFile(path, []byte(defaultGoAdminLoginScript), 0o600); err != nil {
 		cleanup()
 		return "", func() {}, newCaptureError(CodeWrite, "auth_login", "could not write temporary login script", err)
 	}

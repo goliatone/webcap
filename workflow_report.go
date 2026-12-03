@@ -2581,8 +2581,12 @@ func readWorkflowReportFile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
-	return io.ReadAll(file)
+	payload, readErr := io.ReadAll(file)
+	closeErr := file.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	return payload, closeErr
 }
 
 func readWorkflowReportImage(path string) ([]byte, error) {

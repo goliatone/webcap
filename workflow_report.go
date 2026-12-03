@@ -1087,7 +1087,7 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
               <div class="run-card-progress-label"><span>Decisions</span><span class="mono" data-decision-progress>0 / {{ .ScreenCount }}</span></div>
               <div class="progress-track" aria-hidden="true"><span class="progress-fill" data-decision-progress-bar></span></div>
               <dl class="run-card-details">
-                <dt>Generated</dt><dd class="mono">Generated {{ .GeneratedAt }}</dd>
+                <dt>Generated</dt><dd class="mono"><time datetime="{{ .GeneratedISO }}" title="{{ .GeneratedISO }}" data-local-time>{{ .GeneratedAt }}</time></dd>
                 {{ if .BaseURL }}<dt>Base URL</dt><dd class="mono">{{ .BaseURL }}</dd>{{ end }}
                 <dt>Captures</dt><dd class="mono">{{ .ScreenCount }} screens · {{ .StoryCount }} stories</dd>
                 {{ if .Viewports }}<dt>Viewports</dt><dd class="mono">{{ range $i, $v := .Viewports }}{{ if $i }} · {{ end }}{{ $v }}{{ end }}</dd>{{ end }}
@@ -3127,6 +3127,18 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
     } catch {
       setOverviewLayout('list');
     }
+    // The server writes UTC; show the viewer's local time and zone when the browser can format it.
+    document.querySelectorAll('time[data-local-time]').forEach(node => {
+      const when = new Date(node.getAttribute('datetime'));
+      if (Number.isNaN(when.getTime())) return;
+      try {
+        node.textContent = when.toLocaleString(undefined, {
+          month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
+        });
+      } catch {
+        // Keep the UTC text.
+      }
+    });
     showSaveStatus(Object.keys(reviewState.screens).length ? 'Saved in this browser' : 'Decisions save in this browser');
     renderReview();
     renderQueue('All captures');
@@ -3569,7 +3581,7 @@ func stageWorkflowReportAssets(scenario WorkflowScenario, result *WorkflowReport
 		ScenarioLabel:       scenario.Label,
 		ScenarioDescription: scenario.Description,
 		BaseURL:             scenario.Environment.BaseURL,
-		GeneratedAt:         result.CreatedAt.Format("Jan 2, 2006 at 3:04 PM"),
+		GeneratedAt:         result.CreatedAt.UTC().Format("Jan 2, 2006 at 3:04 PM") + " UTC",
 		ScreenCount:         len(result.Entries),
 		ScenarioID:          scenario.ID,
 		GeneratedISO:        result.CreatedAt.UTC().Format(time.RFC3339),

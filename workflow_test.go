@@ -392,7 +392,8 @@ func TestGenerateWorkflowReportWritesArtifacts(t *testing.T) {
 	reportCSS := string(reportStylesheet)
 	for _, expected := range []string{
 		"Print / Save PDF",
-		"Generated Mar 30, 2026 at 8:46 PM",
+		"Mar 30, 2026 at 8:46 PM UTC",
+		`<time datetime="2026-03-30T20:46:00Z"`,
 		"1280 × 720",
 		`class="overview-layout with-stories"`,
 		"Capture Issues",

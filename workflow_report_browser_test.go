@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,7 +56,9 @@ func TestWorkflowReportReviewFlowInBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), chromedp.DefaultExecAllocatorOptions[:]...)
+	// A zone other than UTC, so the page's local-time rewrite is visible.
+	options := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.Env("TZ=America/Los_Angeles"))
+	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), options...)
 	defer cancelAllocator()
 	browser, cancelBrowser := chromedp.NewContext(allocator)
 	defer cancelBrowser()
@@ -71,6 +74,7 @@ func TestWorkflowReportReviewFlowInBrowser(t *testing.T) {
 	  const click = selector => document.querySelector(selector).click();
 	  const key = (value, shiftKey = false) => document.dispatchEvent(new KeyboardEvent('keydown', {key: value, shiftKey, bubbles: true}));
 	  const out = {};
+	  out.generated = document.querySelector('time[data-local-time]').textContent;
 	  click('[data-triage-screen="changed"]');
 	  out.firstTriage = document.querySelector('[data-triage-screen]').dataset.triageScreen;
 	  key('f');
@@ -104,6 +108,7 @@ func TestWorkflowReportReviewFlowInBrowser(t *testing.T) {
 		t.Fatalf("run review flow: %v", err)
 	}
 	var got struct {
+		Generated                     string   `json:"generated"`
 		FirstTriage                   string   `json:"firstTriage"`
 		AfterFlag                     string   `json:"afterFlag"`
 		RebaselineDisabled            bool     `json:"rebaselineDisabled"`
@@ -135,6 +140,9 @@ func TestWorkflowReportReviewFlowInBrowser(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(raw), &got); err != nil {
 		t.Fatalf("decode review flow: %v (%s)", err, raw)
+	}
+	if got.Generated == "" || strings.Contains(got.Generated, "UTC") {
+		t.Errorf("expected the generated time in the viewer's zone, got %q", got.Generated)
 	}
 	if got.FirstTriage != "broken" {
 		t.Errorf("expected the Error-level capture first in triage, got %q", got.FirstTriage)

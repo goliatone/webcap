@@ -278,8 +278,9 @@ func TestGenerateWorkflowReportWritesArtifacts(t *testing.T) {
 		t.Fatalf("writeTestPNG current: %v", err)
 	}
 	captureMetadata := CaptureResult{
-		OutputPath: currentPath,
-		Warnings:   []CaptureWarning{{Code: "capture_warning", Message: "demo warning"}},
+		OutputPath:     currentPath,
+		ResolvedConfig: CaptureRequest{Viewport: Viewport{Width: 1280, Height: 720}},
+		Warnings:       []CaptureWarning{{Code: "capture_warning", Message: "demo warning"}},
 	}
 	encoded, err := json.Marshal(captureMetadata)
 	if err != nil {
@@ -366,13 +367,13 @@ func TestGenerateWorkflowReportWritesArtifacts(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "styles.css")); statErr != nil {
 		t.Fatalf("expected report stylesheet: %v", statErr)
 	}
-	if _, statErr := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "assets", "current", "patient.png")); statErr != nil {
+	if _, statErr := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "assets", "screens", "1", "current", "patient.png")); statErr != nil {
 		t.Fatalf("expected staged current image asset: %v", statErr)
 	}
-	if _, statErr := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "assets", "reference", filepath.Base(referencePath))); statErr != nil {
+	if _, statErr := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "assets", "screens", "1", "reference", filepath.Base(referencePath))); statErr != nil {
 		t.Fatalf("expected staged reference image asset: %v", statErr)
 	}
-	if _, statErr := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "assets", "diff", "patient.png")); statErr != nil {
+	if _, statErr := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "assets", "screens", "1", "diff", "patient.png")); statErr != nil {
 		t.Fatalf("expected staged diff image asset: %v", statErr)
 	}
 	if _, statErr := os.Stat(result.Entries[0].DiffImagePath); statErr != nil {
@@ -392,16 +393,18 @@ func TestGenerateWorkflowReportWritesArtifacts(t *testing.T) {
 	for _, expected := range []string{
 		"Print / Save PDF",
 		"Generated Mar 30, 2026 at 8:46 PM",
+		"1280 × 720",
+		`class="overview-layout with-stories"`,
 		"Capture Issues",
 		"Focus on patient summary hierarchy.",
 		"data-screen-id=\"patient\"",
 		"function setCompareMode(index, mode)",
-		"el.dataset.screenId === screenID",
+		`<dialog class="lightbox" id="lightbox"`,
 		"class=\"story-list-item-main\"",
 		"data-story-compare-section",
-		"style=\"--clip-right: 50%\"",
-		"slider.style.setProperty('--clip-right', '50%')",
-		"percent.toFixed(1) + '%'",
+		`class="story-matrix-button"`,
+		`class="compare-slider-input" type="range" min="0" max="100" value="50"`,
+		`aria-label="Current image reveal"`,
 	} {
 		if !strings.Contains(reportMarkup, expected) {
 			t.Fatalf("expected report html to contain %q", expected)
@@ -411,10 +414,10 @@ func TestGenerateWorkflowReportWritesArtifacts(t *testing.T) {
 		t.Fatal("expected rendered report html to avoid invalid %% percent literals")
 	}
 	for _, expected := range []string{
-		".story-list-item-main { flex: 1 1 auto; min-width: 0; overflow: hidden; }",
+		`.story-list-item[aria-pressed="true"]`,
 		".story-list-item .pill { margin-left: auto; }",
-		"clip-path: inset(0 var(--clip-right, 50%) 0 0);",
-		"left: calc(100% - var(--clip-right, 50%));",
+		"clip-path: inset(0 calc(100% - var(--current-reveal)) 0 0);",
+		".compare-slider:focus-within",
 		"touch-action: none;",
 	} {
 		if !strings.Contains(reportCSS, expected) {
@@ -432,6 +435,121 @@ func TestGenerateWorkflowReportWritesArtifacts(t *testing.T) {
 	}
 	if !strings.Contains(reportMarkup, "document.addEventListener('keydown', (e) => {") {
 		t.Fatal("expected keyboard navigation block in report html")
+	}
+}
+
+func TestWorkflowRejectsDuplicateOutputNames(t *testing.T) {
+	variants := []struct{ name, firstOutput, secondOutput string }{
+		{"explicit duplicates", "first", "first"},
+		{"normalized duplicates", " Shared Photo ", "shared-photo"},
+		{"collision with default", "", "FIRST"},
+	}
+	for _, variant := range variants {
+		t.Run(variant.name, func(t *testing.T) {
+			scenario := WorkflowScenario{
+				ID: "duplicate-outputs", SourceDir: t.TempDir(),
+				Environment: WorkflowEnvironment{BaseURL: "http://localhost:8383"},
+				Screens: []WorkflowScreen{
+					{ID: "first", Route: "/first", OutputName: variant.firstOutput},
+					{ID: "second", Route: "/second", OutputName: variant.secondOutput},
+				},
+			}
+			engine := &recordingEngine{}
+			service := NewService(engine)
+			ctx := context.Background()
+			_, captureErr := service.CaptureScenario(ctx, scenario)
+			_, reportErr := service.GenerateWorkflowReport(ctx, WorkflowReportRequest{Scenario: scenario})
+			for _, err := range []error{captureErr, reportErr} {
+				if err == nil || !strings.Contains(err.Error(), `screens "first" and "second" share output_name`) {
+					t.Fatalf("expected an actionable duplicate output error, got %v", err)
+				}
+			}
+			if len(engine.requests) != 0 {
+				t.Fatal("duplicate output names should be rejected before capture")
+			}
+		})
+	}
+}
+
+func TestGenerateWorkflowReportGroupsCapturesAndKeepsReferencesDistinct(t *testing.T) {
+	root := t.TempDir()
+	const referenceName = "baseline #4 %20.png"
+	scenario := WorkflowScenario{
+		ID:          "gallery-test",
+		SourceDir:   root,
+		Environment: WorkflowEnvironment{BaseURL: "http://localhost:8383"},
+		Artifacts:   WorkflowArtifactLayout{Root: root},
+	}
+	for index, id := range []string{"review-wide", "other", "review-narrow"} {
+		group := "Review"
+		if id == "other" {
+			group = ""
+		}
+		reference := filepath.Join(root, id, referenceName)
+		current := filepath.Join(root, "current", id+".png")
+		pixel := color.NRGBA{R: uint8(index * 100), A: 255}
+		for _, path := range []string{reference, current} {
+			if err := writeTestPNG(path, []color.NRGBA{pixel}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		scenario.Screens = append(scenario.Screens, WorkflowScreen{
+			ID: id, Label: id, StateGroup: group, Route: "/" + id,
+			ReferenceImage: reference,
+			Capture:        CaptureRequest{Viewport: Viewport{Width: 1440 - index*240, Height: 900}},
+		})
+	}
+	result, err := NewService(nil).GenerateWorkflowReport(context.Background(), WorkflowReportRequest{Scenario: scenario})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	html, err := os.ReadFile(result.ReportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markup := string(html)
+	for _, expected := range []string{
+		`id="view-overview" class="view-content active"`,
+		`class="overview-layout"`,
+		`<h2 class="screen-group-title">Review</h2>`,
+		"1440 × 900", "960 × 900",
+	} {
+		if !strings.Contains(markup, expected) {
+			t.Errorf("report HTML lacks %q", expected)
+		}
+	}
+	if strings.Count(markup, `<h2 class="screen-group-title">Review</h2>`) != 1 {
+		t.Fatal("expected one heading for the interleaved Review group")
+	}
+	previous := -1
+	for _, id := range []string{"review-wide", "review-narrow", "other"} {
+		position := strings.Index(markup, `data-screen-id="`+id+`" data-status=`)
+		if position <= previous {
+			t.Fatalf("unexpected gallery order at %s", id)
+		}
+		previous = position
+	}
+	for index, entry := range result.Entries {
+		if entry.DiffEntry == nil || entry.DiffEntry.Changed {
+			t.Fatalf("expected an unchanged comparison for %s: %+v", entry.ScreenID, entry.DiffEntry)
+		}
+		assetDir := fmt.Sprintf("assets/screens/%d/reference", index+1)
+		assetURL := assetDir + "/baseline%20%234%20%2520.png"
+		if !strings.Contains(markup, `data-reference="`+assetURL+`"`) || !strings.Contains(markup, `src="`+assetURL+`"`) {
+			t.Errorf("missing encoded staged reference URL for %s", entry.ScreenID)
+		}
+		staged, err := os.ReadFile(filepath.Join(filepath.Dir(result.ReportPath), assetDir, referenceName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		source, err := os.ReadFile(entry.ReferenceImage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(staged) != string(source) {
+			t.Errorf("incorrect staged reference for %s", entry.ScreenID)
+		}
 	}
 }
 
@@ -540,6 +658,99 @@ func TestGenerateWorkflowReportLinksUnstitchedTiledArtifacts(t *testing.T) {
 			t.Fatalf("expected report HTML to contain %q", expected)
 		}
 	}
+
+	scenario.Screens[0].ReferenceImage = ""
+	scenario.Artifacts.ReportDir = filepath.Join(tempDir, "current-only-report")
+	currentOnly, err := service.GenerateWorkflowReport(context.Background(), WorkflowReportRequest{Scenario: scenario})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry = currentOnly.Entries[0]
+	if entry.ComparisonOutcome() != WorkflowComparisonCurrentOnly || entry.Status.Level != workflowStatusWarning ||
+		entry.MissingCurrent || entry.MissingReference || entry.DiffEntry != nil ||
+		len(entry.Warnings) != 1 || entry.Warnings[0].Code != "tiled_capture_unstitched" {
+		t.Fatalf("unexpected current-only tile coverage: %+v", entry)
+	}
+	if _, err := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "assets", "tiles-patient", filepath.Base(tilePath))); err != nil {
+		t.Fatalf("expected staged current-only tile: %v", err)
+	}
+
+	// The tile metadata describes the latest capture, even if an older full image is still present.
+	writeWorkflowReferencePixel(t, currentPath, color.NRGBA{A: 255})
+	if err := os.WriteFile(tilePath, []byte("truncated tile"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scenario.Artifacts.ReportDir = filepath.Join(tempDir, "unusable-tile-report")
+	unusable, err := service.GenerateWorkflowReport(context.Background(), WorkflowReportRequest{Scenario: scenario})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry = unusable.Entries[0]
+	if !entry.MissingCurrent || entry.Status.Level != workflowStatusError || entry.ComparisonOutcome() != WorkflowComparisonCurrentOnly {
+		t.Fatalf("expected an error when no tiles are usable: %+v", entry)
+	}
+	for _, rel := range []string{"screens/1/current/patient.png", "tiles-patient/" + filepath.Base(tilePath)} {
+		if _, err := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "assets", rel)); !os.IsNotExist(err) {
+			t.Fatalf("unexpected staged evidence %q: %v", rel, err)
+		}
+	}
+}
+
+func TestGenerateWorkflowReportRejectsUnusableCurrentEvidence(t *testing.T) {
+	root := t.TempDir()
+	currentDir := filepath.Join(root, "current")
+	goodPath := filepath.Join(currentDir, "healthy.png")
+	writeWorkflowReferencePixel(t, goodPath, color.NRGBA{A: 255})
+	png, err := os.ReadFile(goodPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(currentDir, "corrupt.png"), png[:40], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(currentDir, "directory.png"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantDiagnostics := map[string]string{
+		"corrupt":   "could not be decoded",
+		"directory": "expected a regular file",
+	}
+	if os.Geteuid() != 0 && runtime.GOOS != "windows" {
+		if err := os.WriteFile(filepath.Join(currentDir, "unreadable.png"), png, 0); err != nil {
+			t.Fatal(err)
+		}
+		wantDiagnostics["unreadable"] = "permission denied"
+	}
+	scenario := WorkflowScenario{
+		ID: "current-validation", SourceDir: root,
+		Environment: WorkflowEnvironment{BaseURL: "http://localhost:8383"},
+		Artifacts:   WorkflowArtifactLayout{Root: root},
+		Screens:     []WorkflowScreen{{ID: "healthy", Route: "/healthy"}},
+	}
+	for id := range wantDiagnostics {
+		scenario.Screens = append(scenario.Screens, WorkflowScreen{ID: id, Route: "/" + id})
+	}
+	report, err := NewService(nil).GenerateWorkflowReport(context.Background(), WorkflowReportRequest{Scenario: scenario})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if healthy := report.Entries[0]; healthy.MissingCurrent || healthy.Status.Level != workflowStatusSuccess {
+		t.Fatalf("expected healthy current-only capture to remain ready: %+v", healthy)
+	}
+	if report.Status.Level != workflowStatusError {
+		t.Fatalf("expected report error from unavailable captures: %+v", report.Status)
+	}
+	for index, entry := range report.Entries[1:] {
+		if !entry.MissingCurrent || entry.MissingReference || entry.Status.Level != workflowStatusError ||
+			entry.ComparisonOutcome() != WorkflowComparisonCurrentOnly || len(entry.Warnings) != 1 ||
+			!strings.Contains(entry.Warnings[0].Message, wantDiagnostics[entry.ScreenID]) {
+			t.Fatalf("unexpected diagnostic for %s: %+v", entry.ScreenID, entry)
+		}
+		asset := filepath.Join(filepath.Dir(report.ReportPath), "assets", "screens", fmt.Sprint(index+2), "current", entry.ScreenID+".png")
+		if _, err := os.Stat(asset); !os.IsNotExist(err) {
+			t.Fatalf("unusable current asset %q was staged: %v", asset, err)
+		}
+	}
 }
 
 func TestGenerateWorkflowReportUsesComparisonAssets(t *testing.T) {
@@ -644,10 +855,10 @@ func TestGenerateWorkflowReportUsesComparisonAssets(t *testing.T) {
 	if referenceCompared.Bounds().Size() != image.Pt(4, 1) {
 		t.Fatalf("unexpected compared reference size: %v", referenceCompared.Bounds().Size())
 	}
-	if _, err := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "assets", "current", "patient-current.png")); err != nil {
+	if _, err := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "assets", "screens", "1", "current", "patient-current.png")); err != nil {
 		t.Fatalf("expected staged compared current image asset: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "assets", "reference", "patient-reference.png")); err != nil {
+	if _, err := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "assets", "screens", "1", "reference", "patient-reference.png")); err != nil {
 		t.Fatalf("expected staged compared reference image asset: %v", err)
 	}
 }
@@ -1284,9 +1495,9 @@ func TestGenerateWorkflowReportRendersMultiScreenStoryComparison(t *testing.T) {
 		`data-story="D1"`,
 		`data-screen-id="patient" data-thumb-index="0"`,
 		`data-screen-id="recommendation" data-thumb-index="1"`,
-		`const storedIndex = storyCompareIndex[storyID];`,
-		`const initialIndex = Number.isInteger(storedIndex) && storedIndex >= 0 && storedIndex < thumbs.length`,
-		`setStoryCompareScreen(storyID, initialIndex);`,
+		`aria-controls="story-detail-0"`,
+		`aria-label="Current image reveal"`,
+		`aria-label="Next story capture"`,
 	} {
 		if !strings.Contains(reportMarkup, expected) {
 			t.Fatalf("expected report html to contain %q", expected)
@@ -1357,4 +1568,205 @@ screens:
 		t.Fatalf("write scenario fixture: %v", err)
 	}
 	return scenarioPath
+}
+
+func TestLoadWorkflowScenarioReferenceValidation(t *testing.T) {
+	root := t.TempDir()
+	unreadable := filepath.Join(root, "private.png")
+	if err := os.WriteFile(unreadable, []byte("fixture"), 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path, source, want string
+	}{
+		{name: "omitted", path: "  "},
+		{name: "source without reference", source: "Fixture A", want: "reference_source requires reference_image"},
+		{name: "missing", path: "missing.png", want: "no such file"},
+		{name: "directory", path: ".", want: "regular file"},
+		{name: "unreadable", path: "private.png", want: "permission denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "unreadable" && os.Geteuid() == 0 {
+				t.Skip("root can open files with no read permissions")
+			}
+			scenarioPath := filepath.Join(root, "workflow.yaml")
+			content := fmt.Sprintf("id: fixture\nenvironment:\n  base_url: http://localhost:8383\nscreens:\n  - id: reviewed-page\n    route: /review\n    reference_image: %q\n    reference_source: %q\n", tc.path, tc.source)
+			if err := os.WriteFile(scenarioPath, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			scenario, err := LoadWorkflowScenario(scenarioPath)
+			if tc.want == "" {
+				if err != nil || scenario.Screens[0].ReferenceImage != "" {
+					t.Fatalf("expected intentional reference omission, got %+v, %v", scenario, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "reviewed-page") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected screen and diagnostic %q, got %v", tc.want, err)
+			}
+			if tc.path != "" && !strings.Contains(err.Error(), filepath.Join(root, tc.path)) {
+				t.Fatalf("expected configured path in error: %v", err)
+			}
+		})
+	}
+}
+
+func TestGenerateWorkflowReportReferenceCoverage(t *testing.T) {
+	root := t.TempDir()
+	scenario := WorkflowScenario{
+		ID: "reference-coverage", SourceDir: root,
+		Environment: WorkflowEnvironment{BaseURL: "http://localhost:8383"},
+		Artifacts: WorkflowArtifactLayout{
+			CurrentDir: filepath.Join(root, "current"), DiffDir: filepath.Join(root, "diff"),
+			ReportDir: filepath.Join(root, "report"),
+		},
+		Stories: map[string]WorkflowStory{"D1": {ID: "D1", Title: "Review evidence"}},
+		Defaults: WorkflowDefaults{SemanticDiff: WorkflowSemanticDiff{
+			Enabled: new(true), Provider: "openai", Model: "gpt-test", Run: SemanticDiffRunAlways,
+		}},
+	}
+	fixtures := []struct {
+		id, level string
+		outcome   WorkflowComparisonOutcome
+	}{
+		{"changed", workflowStatusInfo, WorkflowComparisonChanged},
+		{"current", workflowStatusSuccess, WorkflowComparisonCurrentOnly},
+		{"unchanged", workflowStatusSuccess, WorkflowComparisonUnchanged},
+		{"corrupt", workflowStatusWarning, WorkflowComparisonUnavailable},
+	}
+	capturePixel := color.NRGBA{A: 255}
+	for _, fixture := range fixtures {
+		screen := WorkflowScreen{ID: fixture.id, Route: "/" + fixture.id, PrimaryStories: []string{"D1"}}
+		writeWorkflowReferencePixel(t, filepath.Join(scenario.Artifacts.CurrentDir, fixture.id+".png"), capturePixel)
+		switch fixture.id {
+		case "changed":
+			screen.ReferenceImage = filepath.Join(root, "changed-reference.png")
+			screen.ReferenceSource = "  Fixture <A>  "
+			writeWorkflowReferencePixel(t, screen.ReferenceImage, color.NRGBA{R: 255, A: 255})
+		case "unchanged":
+			screen.ReferenceImage = filepath.Join(root, "legacy-reference.png")
+			writeWorkflowReferencePixel(t, screen.ReferenceImage, capturePixel)
+		case "corrupt":
+			screen.ReferenceImage = filepath.Join(root, "corrupt-reference.png")
+			if err := os.WriteFile(screen.ReferenceImage, []byte("bad image"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if fixture.id == "current" || fixture.id == "corrupt" {
+			writeWorkflowReferencePixel(t, filepath.Join(scenario.Artifacts.DiffDir, fixture.id+".png"), capturePixel)
+		}
+		scenario.Screens = append(scenario.Screens, screen)
+	}
+	scenario.Screens[0].SupportingStories = []string{"D1"}
+	providerCalls := 0
+	provider := &fakeSemanticProvider{
+		resp:      SemanticProviderResponse{RawText: "{\"summary\":\"Fixture review\",\"verdict\":\"no_meaningful_change\",\"severity\":\"info\"}"},
+		onCompare: func(SemanticProviderRequest) { providerCalls++ },
+	}
+	service := NewServiceWithOptions(nil, Options{SemanticDiff: SemanticDiffOptions{
+		Providers: map[string]SemanticDiffProvider{"openai": provider},
+	}})
+	report, err := service.GenerateWorkflowReport(context.Background(), WorkflowReportRequest{Scenario: scenario})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCoverage := WorkflowComparisonCoverage{Changed: 1, Unchanged: 1, CurrentOnly: 1, Unavailable: 1}
+	if report.ComparisonCoverage() != wantCoverage || len(report.Stories) != 1 || report.Stories[0].Coverage != wantCoverage {
+		t.Fatalf("expected one of each outcome in report and story, got %v and %+v", report.ComparisonCoverage(), report.Stories)
+	}
+	if providerCalls != 2 {
+		t.Fatalf("expected provider calls for completed comparisons only, got %d", providerCalls)
+	}
+	for i, fixture := range fixtures {
+		entry := report.Entries[i]
+		if entry.ComparisonOutcome() != fixture.outcome || entry.Status.Level != fixture.level || entry.MissingReference {
+			t.Fatalf("%s has unexpected coverage/severity: %+v", fixture.id, entry)
+		}
+		if (fixture.id == "current" || fixture.id == "corrupt") && (entry.DiffImagePath != "" || entry.DiffEntry != nil || entry.SemanticDiff != nil) {
+			t.Fatalf("%s exposed unusable or stale comparison evidence: %+v", fixture.id, entry)
+		}
+	}
+	if report.Entries[0].ReferenceSource != "Fixture <A>" || len(report.Entries[1].Warnings) != 0 || len(report.Entries[3].Warnings) == 0 {
+		t.Fatalf("unexpected provenance or warnings: %+v", report.Entries)
+	}
+	for _, rel := range []string{"2/diff/current.png", "4/diff/corrupt.png", "4/reference/corrupt-reference.png"} {
+		if _, err := os.Stat(filepath.Join(scenario.Artifacts.ReportDir, "assets", "screens", rel)); !os.IsNotExist(err) {
+			t.Fatalf("unusable asset %s was staged: %v", rel, err)
+		}
+	}
+	payload, err := os.ReadFile(report.MetadataPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata struct {
+		Entries []map[string]any
+	}
+	if err := json.Unmarshal(payload, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if current := metadata.Entries[1]; current["reference_image"] != "" || current["current_only"] != true || current["missing_reference"] != nil || current["diff_entry"] != nil {
+		t.Fatalf("unexpected current-only JSON: %+v", current)
+	}
+	if legacy := metadata.Entries[2]; legacy["reference_image"] == "" || legacy["current_only"] != nil || legacy["reference_source"] != nil {
+		t.Fatalf("unexpected legacy JSON: %+v", legacy)
+	}
+	if metadata.Entries[0]["reference_source"] != "Fixture <A>" {
+		t.Fatalf("missing reference source in JSON: %s", payload)
+	}
+}
+
+func TestGenerateWorkflowReportLateReferenceLoss(t *testing.T) {
+	root := t.TempDir()
+	scenario := WorkflowScenario{
+		ID: "late-reference-loss", SourceDir: root,
+		Environment: WorkflowEnvironment{BaseURL: "http://localhost:8383"},
+		Artifacts: WorkflowArtifactLayout{
+			CurrentDir: filepath.Join(root, "current"), ReportDir: filepath.Join(root, "report"),
+		},
+	}
+	for _, id := range []string{"after-comparison", "before-comparison", "remaining"} {
+		reference := filepath.Join(root, id+".png")
+		pixel := color.NRGBA{A: 255}
+		writeWorkflowReferencePixel(t, reference, pixel)
+		writeWorkflowReferencePixel(t, filepath.Join(scenario.Artifacts.CurrentDir, id+".png"), pixel)
+		scenario.Screens = append(scenario.Screens, WorkflowScreen{ID: id, Route: "/" + id, ReferenceImage: reference})
+	}
+	scenario.Screens = append(scenario.Screens, WorkflowScreen{ID: "missing-current", Route: "/missing"})
+	service := NewService(nil)
+	removedReferences := false
+	service.now = func() time.Time {
+		if !removedReferences {
+			removedReferences = true
+			for _, screen := range scenario.Screens[:2] {
+				if err := os.Remove(screen.ReferenceImage); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return time.Unix(100, 0)
+	}
+	report, err := service.GenerateWorkflowReport(context.Background(), WorkflowReportRequest{Scenario: scenario})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, before, remaining, missing := report.Entries[0], report.Entries[1], report.Entries[2], report.Entries[3]
+	if !after.MissingReference || after.Status.Level != workflowStatusError || after.ComparisonOutcome() != WorkflowComparisonUnchanged {
+		t.Fatalf("late staging loss must preserve completed comparison: %+v", after)
+	}
+	if !before.MissingReference || before.Status.Level != workflowStatusError || before.ComparisonOutcome() != WorkflowComparisonUnavailable {
+		t.Fatalf("late comparison loss must be unavailable: %+v", before)
+	}
+	if remaining.MissingReference || remaining.ComparisonOutcome() != WorkflowComparisonUnchanged || remaining.Status.Level != workflowStatusSuccess {
+		t.Fatalf("remaining comparison did not render normally: %+v", remaining)
+	}
+	if !missing.MissingCurrent || missing.MissingReference || missing.ComparisonOutcome() != WorkflowComparisonCurrentOnly || missing.Status.Level != workflowStatusError {
+		t.Fatalf("missing current image must retain both current-only intent and error: %+v", missing)
+	}
+}
+
+func writeWorkflowReferencePixel(t *testing.T, path string, pixel color.NRGBA) {
+	t.Helper()
+	if err := writeTestPNG(path, []color.NRGBA{pixel}); err != nil {
+		t.Fatal(err)
+	}
 }

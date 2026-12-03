@@ -145,6 +145,80 @@ Use `--codex-bin`, `--codex-profile`, `--codex-oss`, `--codex-local-provider`, a
 
 `webcap skill install` installs the bundled `webcap-agent` guidance for AI coding agents. The skill tells agents to prefer webcap MCP tools when available, use the CLI as a fallback or reproducible command surface, and keep capture, pixel diff, semantic diff, and workflow report artifacts organized. Existing modified skill files are not overwritten unless `--force` is provided.
 
+## Review a scenario gallery
+
+Run `webcap workflow capture-scenario --run-report workflow.yaml` to capture and
+build the gallery in one step. To review an existing capture run, use
+`webcap report scenario workflow.yaml`.
+
+Open the generated `index.html` in a browser. To share or archive the gallery,
+copy the report directory with `styles.css`, `report.json`, and `assets/`.
+The copied gallery opens with the source app stopped.
+
+Overview opens first. Use a status filter, then select a capture and choose
+**Expand**. **Previous**, **Next**, and the left and right arrow keys step through
+the visible capture sets without closing the viewer. Opening **Screens**
+directly or from a story uses the full scenario order. In the viewer, **C**,
+**R**, **S**, and **D** select Current, Reference, Side by Side, and Diff.
+**Escape** closes the viewer and returns focus to the last capture reviewed.
+
+Use **Fit** to see a whole image or **100%** to inspect its pixels at actual
+size. Scroll or swipe an image to pan it. With a keyboard, focus the image
+region to scroll it, or focus the toolbar to step between captures. Matching
+desktop panels scroll together. **Jump to capture** opens thumbnails from the
+active review sequence. Pick a thumbnail to jump in the same viewer. Opening
+the jump list closes **Inspection guidance** and vice versa. **Escape** closes
+the open panel first. Changing capture resets magnification to **Fit**
+and keeps the selected comparison mode when its images are available. The
+viewer uses available evidence for other captures and returns to the selected
+mode when the required images are available again.
+
+In **Stories**, select a story from the list or the Overview matrix. Focus
+the **Current image reveal** slider and use the arrow keys to adjust the
+split. **Home** shows the reference, and **End** shows the current image.
+You can also drag the divider on the image.
+
+Give viewport variants the same `state_group` to display them together in
+Overview. Webcap uses the order of the first capture in each group and keeps the
+variants in scenario order.
+
+Each screen's output filename defaults to its ID. If you set `output_name`,
+use a distinct name for each screen. Webcap normalizes case and punctuation
+before checking for duplicates.
+
+```yaml
+screens:
+  - id: review-wide
+    label: Review
+    state_group: Review
+    route: /review
+    reference_image: refs/review-wide.png
+    reference_source: Review fixture before the copy update
+    expected_elements: [Save draft button]
+    capture:
+      viewport: {width: 1440, height: 900}
+  - id: review-compact
+    label: Review
+    state_group: Review
+    route: /review
+    capture:
+      viewport: {width: 1024, height: 768}
+```
+
+Omit `reference_image` for current-only evidence. If you provide a path, it
+must be a readable regular file. Use `reference_source` to name the baseline
+run or revision. The viewer shows the reference filename when the source is
+unspecified. Open **Inspection guidance** to see configured notes, expected
+elements, and evidence prompts while comparing images.
+
+Overview, Stories, and the human CLI summary count **Changed**, **Unchanged**,
+**Current only**, and **Comparison unavailable**. The status filters reflect
+review severity. **Ready** includes healthy current-only captures. A corrupt
+reference produces a warning and leaves the current capture available. A
+missing, unreadable, or corrupt current image appears under **Error** and the
+report still includes the other captures. For an unstitched capture, usable
+tiles remain available through the capture's tile links.
+
 ## Go Package
 
 ```go

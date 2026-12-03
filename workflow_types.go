@@ -2,6 +2,7 @@ package webcap
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -143,12 +144,14 @@ type WorkflowStory struct {
 type WorkflowScreen struct {
 	ID                string                 `json:"id" yaml:"id"`
 	Label             string                 `json:"label,omitempty" yaml:"label,omitempty"`
+	StateGroup        string                 `json:"state_group,omitempty" yaml:"state_group,omitempty"`
 	Route             string                 `json:"route" yaml:"route"`
 	Query             map[string]string      `json:"query,omitempty" yaml:"query,omitempty"`
 	OutputName        string                 `json:"output_name,omitempty" yaml:"output_name,omitempty"`
 	Comparison        WorkflowComparison     `json:"comparison" yaml:"comparison,omitempty"`
 	SemanticDiff      WorkflowSemanticDiff   `json:"semantic_diff" yaml:"semantic_diff,omitempty"`
 	ReferenceImage    string                 `json:"reference_image" yaml:"reference_image"`
+	ReferenceSource   string                 `json:"reference_source,omitempty" yaml:"reference_source,omitempty"`
 	PrimaryStories    []string               `json:"primary_stories,omitempty" yaml:"primary_stories,omitempty"`
 	SupportingStories []string               `json:"supporting_stories,omitempty" yaml:"supporting_stories,omitempty"`
 	ExpectedElements  []string               `json:"expected_elements,omitempty" yaml:"expected_elements,omitempty"`
@@ -235,6 +238,8 @@ type WorkflowReportEntry struct {
 	CurrentMetadata            string                 `json:"current_metadata,omitempty"`
 	CurrentCapture             *CaptureResult         `json:"current_capture,omitempty"`
 	ReferenceImage             string                 `json:"reference_image"`
+	ReferenceSource            string                 `json:"reference_source,omitempty"`
+	CurrentOnly                bool                   `json:"current_only,omitempty"`
 	ComparisonMode             string                 `json:"comparison_mode,omitempty"`
 	ComparedCurrentImagePath   string                 `json:"compared_current_image_path,omitempty"`
 	ComparedReferenceImagePath string                 `json:"compared_reference_image_path,omitempty"`
@@ -257,6 +262,58 @@ type WorkflowReportEntry struct {
 	Status                     WorkflowReviewStatus   `json:"status"`
 }
 
+type WorkflowComparisonOutcome string
+
+const (
+	WorkflowComparisonChanged     WorkflowComparisonOutcome = "Changed"
+	WorkflowComparisonUnchanged   WorkflowComparisonOutcome = "Unchanged"
+	WorkflowComparisonCurrentOnly WorkflowComparisonOutcome = "Current only"
+	WorkflowComparisonUnavailable WorkflowComparisonOutcome = "Comparison unavailable"
+)
+
+func completedWorkflowComparison(diff *DiffEntry) bool {
+	return diff != nil && !diff.MissingBase && !diff.MissingCompare
+}
+
+// ComparisonOutcome describes pixel comparison coverage independently of review severity.
+func (entry WorkflowReportEntry) ComparisonOutcome() WorkflowComparisonOutcome {
+	if completedWorkflowComparison(entry.DiffEntry) {
+		if entry.DiffEntry.Changed {
+			return WorkflowComparisonChanged
+		}
+		return WorkflowComparisonUnchanged
+	}
+	if entry.CurrentOnly || entry.ReferenceImage == "" {
+		return WorkflowComparisonCurrentOnly
+	}
+	return WorkflowComparisonUnavailable
+}
+
+type WorkflowComparisonCoverage struct {
+	Changed     int
+	Unchanged   int
+	CurrentOnly int
+	Unavailable int
+}
+
+func (coverage *WorkflowComparisonCoverage) add(outcome WorkflowComparisonOutcome) {
+	switch outcome {
+	case WorkflowComparisonChanged:
+		coverage.Changed++
+	case WorkflowComparisonUnchanged:
+		coverage.Unchanged++
+	case WorkflowComparisonCurrentOnly:
+		coverage.CurrentOnly++
+	case WorkflowComparisonUnavailable:
+		coverage.Unavailable++
+	}
+}
+
+func (coverage WorkflowComparisonCoverage) String() string {
+	return fmt.Sprintf("Changed %d · Unchanged %d · Current only %d · Comparison unavailable %d",
+		coverage.Changed, coverage.Unchanged, coverage.CurrentOnly, coverage.Unavailable)
+}
+
 type WorkflowReviewStatus struct {
 	Level   string `json:"level"`
 	Label   string `json:"label"`
@@ -264,12 +321,13 @@ type WorkflowReviewStatus struct {
 }
 
 type WorkflowStoryReport struct {
-	StoryID      string                 `json:"story_id"`
-	Story        WorkflowStory          `json:"story"`
-	ScreenIDs    []string               `json:"screen_ids,omitempty"`
-	Evidence     []WorkflowEvidenceItem `json:"evidence,omitempty"`
-	MissingPaths []string               `json:"missing_paths,omitempty"`
-	Status       WorkflowReviewStatus   `json:"status"`
+	StoryID      string                     `json:"story_id"`
+	Story        WorkflowStory              `json:"story"`
+	ScreenIDs    []string                   `json:"screen_ids,omitempty"`
+	Evidence     []WorkflowEvidenceItem     `json:"evidence,omitempty"`
+	MissingPaths []string                   `json:"missing_paths,omitempty"`
+	Status       WorkflowReviewStatus       `json:"status"`
+	Coverage     WorkflowComparisonCoverage `json:"-"`
 }
 
 type WorkflowReportResult struct {
@@ -284,6 +342,14 @@ type WorkflowReportResult struct {
 	Stories      []WorkflowStoryReport `json:"stories"`
 	CreatedAt    time.Time             `json:"created_at"`
 	Status       WorkflowReviewStatus  `json:"status"`
+}
+
+func (result WorkflowReportResult) ComparisonCoverage() WorkflowComparisonCoverage {
+	var coverage WorkflowComparisonCoverage
+	for _, entry := range result.Entries {
+		coverage.add(entry.ComparisonOutcome())
+	}
+	return coverage
 }
 
 type WorkflowService interface {

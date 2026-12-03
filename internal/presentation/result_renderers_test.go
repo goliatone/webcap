@@ -91,12 +91,14 @@ func TestHumanWorkflowReportOutput(t *testing.T) {
 		DiffDir:      "diffs",
 		Entries: []pkgwebcap.WorkflowReportEntry{
 			{
-				ScreenID: "home",
-				Status:   pkgwebcap.WorkflowReviewStatus{Level: "warning", Label: "Capture Issues"},
+				ScreenID:       "home",
+				ReferenceImage: "ref.png",
+				Status:         pkgwebcap.WorkflowReviewStatus{Level: "warning", Label: "Capture Issues"},
 			},
 			{
-				ScreenID: "checkout",
-				Status:   pkgwebcap.WorkflowReviewStatus{Level: "info", Label: "Needs Review"},
+				ScreenID:  "checkout",
+				DiffEntry: &pkgwebcap.DiffEntry{Changed: true},
+				Status:    pkgwebcap.WorkflowReviewStatus{Level: "info", Label: "Needs Review"},
 			},
 			{
 				ScreenID: "settings",
@@ -109,7 +111,7 @@ func TestHumanWorkflowReportOutput(t *testing.T) {
 	if err := New(Options{Format: FormatHuman}).Present(&buf, result); err != nil {
 		t.Fatalf("Present returned error: %v", err)
 	}
-	for _, expected := range []string{"Workflow report complete", "Report: reports/index.html", "Status: Attention Required", "Needs attention: 2"} {
+	for _, expected := range []string{"Workflow report complete", "Report: reports/index.html", "Status: Attention Required", "Needs attention: 2", "Comparison coverage: Changed 1 · Unchanged 0 · Current only 1 · Comparison unavailable 1"} {
 		if !strings.Contains(buf.String(), expected) {
 			t.Fatalf("expected output to contain %q, got:\n%s", expected, buf.String())
 		}
@@ -125,6 +127,7 @@ func TestHumanWorkflowRunReportOutput(t *testing.T) {
 		Report: pkgwebcap.WorkflowReportResult{
 			ReportPath:   "reports/index.html",
 			MetadataPath: "reports/report.json",
+			Entries:      []pkgwebcap.WorkflowReportEntry{{ScreenID: "home", CurrentOnly: true}},
 			Status:       pkgwebcap.WorkflowReviewStatus{Level: "success", Label: "Ready"},
 		},
 	}
@@ -132,7 +135,7 @@ func TestHumanWorkflowRunReportOutput(t *testing.T) {
 	if err := New(Options{Format: FormatHuman}).Present(&buf, result); err != nil {
 		t.Fatalf("Present returned error: %v", err)
 	}
-	for _, expected := range []string{"Workflow capture and report complete", "Captures: 1", "Report: reports/index.html", "Status: Ready"} {
+	for _, expected := range []string{"Workflow capture and report complete", "Captures: 1", "Report: reports/index.html", "Status: Ready", "Comparison coverage: Changed 0 · Unchanged 0 · Current only 1 · Comparison unavailable 0"} {
 		if !strings.Contains(buf.String(), expected) {
 			t.Fatalf("expected output to contain %q, got:\n%s", expected, buf.String())
 		}

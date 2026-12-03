@@ -217,16 +217,23 @@ func normalizeWorkflowScreens(scenario *WorkflowScenario) error {
 		return newCaptureError(CodeValidation, "normalize_workflow_scenario", "workflow scenario must define at least one screen", nil)
 	}
 	screenIDs := map[string]struct{}{}
+	outputScreens := map[string]string{}
 	evidenceIDs := map[string]struct{}{}
 	for index := range scenario.Screens {
 		screen := &scenario.Screens[index]
 		if err := normalizeWorkflowScreen(screen, *scenario); err != nil {
-			return newCaptureError(CodeValidation, "normalize_workflow_scenario", fmt.Sprintf("workflow screen %d is invalid", index+1), err)
+			return newCaptureError(CodeValidation, "normalize_workflow_scenario", fmt.Sprintf("workflow screen %d is invalid: %v", index+1, err), err)
 		}
 		if _, exists := screenIDs[screen.ID]; exists {
 			return newCaptureError(CodeValidation, "normalize_workflow_scenario", fmt.Sprintf("duplicate workflow screen id %q", screen.ID), nil)
 		}
 		screenIDs[screen.ID] = struct{}{}
+		if previousID, exists := outputScreens[screen.OutputName]; exists {
+			message := fmt.Sprintf("screens %q and %q share output_name %q; set distinct output_name values or omit them to use the screen IDs",
+				previousID, screen.ID, screen.OutputName)
+			return newCaptureError(CodeValidation, "normalize_workflow_scenario", message, nil)
+		}
+		outputScreens[screen.OutputName] = screen.ID
 		for _, storyID := range append(append([]string(nil), screen.PrimaryStories...), screen.SupportingStories...) {
 			if _, ok := scenario.Stories[storyID]; !ok {
 				return newCaptureError(CodeValidation, "normalize_workflow_scenario", fmt.Sprintf("screen %q references unknown story %q", screen.ID, storyID), nil)
@@ -254,9 +261,11 @@ func normalizeWorkflowScreen(screen *WorkflowScreen, scenario WorkflowScenario) 
 	}
 	screen.ID = sanitizeName(screen.ID)
 	screen.Label = strings.TrimSpace(screen.Label)
+	screen.StateGroup = strings.TrimSpace(screen.StateGroup)
 	screen.Route = strings.TrimSpace(screen.Route)
 	screen.OutputName = sanitizeName(screen.OutputName)
 	screen.ReferenceImage = strings.TrimSpace(screen.ReferenceImage)
+	screen.ReferenceSource = strings.TrimSpace(screen.ReferenceSource)
 	screen.PrimaryStories = normalizeStrings(screen.PrimaryStories)
 	screen.SupportingStories = normalizeStrings(screen.SupportingStories)
 	screen.ExpectedElements = normalizeStrings(screen.ExpectedElements)
@@ -296,16 +305,19 @@ func normalizeWorkflowScreen(screen *WorkflowScreen, scenario WorkflowScenario) 
 	if screen.OutputName == "" {
 		screen.OutputName = screen.ID
 	}
-	if screen.ReferenceImage == "" {
-		return newCaptureError(CodeValidation, "normalize_workflow_screen", "workflow screen reference_image is required", nil)
-	}
-	if strings.TrimSpace(scenario.Artifacts.ReferenceDir) != "" && !filepath.IsAbs(screen.ReferenceImage) {
-		screen.ReferenceImage = filepath.Join(scenario.Artifacts.ReferenceDir, screen.ReferenceImage)
-	} else {
-		screen.ReferenceImage = resolveWorkflowPath(scenario.SourceDir, screen.ReferenceImage)
-	}
-	if _, err := os.Stat(screen.ReferenceImage); err != nil {
-		return newCaptureError(CodeValidation, "normalize_workflow_screen", fmt.Sprintf("workflow screen reference_image %q not found", screen.ReferenceImage), err)
+	if screen.ReferenceImage != "" {
+		if strings.TrimSpace(scenario.Artifacts.ReferenceDir) != "" && !filepath.IsAbs(screen.ReferenceImage) {
+			screen.ReferenceImage = filepath.Join(scenario.Artifacts.ReferenceDir, screen.ReferenceImage)
+		} else {
+			screen.ReferenceImage = resolveWorkflowPath(scenario.SourceDir, screen.ReferenceImage)
+		}
+		file, err := openWorkflowRegularFile(screen.ReferenceImage)
+		if err != nil {
+			return newCaptureError(CodeValidation, "normalize_workflow_screen", fmt.Sprintf("screen %q reference_image %q: %v", screen.ID, screen.ReferenceImage, err), err)
+		}
+		_ = file.Close()
+	} else if screen.ReferenceSource != "" {
+		return newCaptureError(CodeValidation, "normalize_workflow_screen", fmt.Sprintf("screen %q reference_source requires reference_image", screen.ID), nil)
 	}
 	for index := range screen.Evidence {
 		screen.Evidence[index].ID = strings.TrimSpace(screen.Evidence[index].ID)
@@ -318,6 +330,17 @@ func normalizeWorkflowScreen(screen *WorkflowScreen, scenario WorkflowScenario) 
 		}
 	}
 	return nil
+}
+
+func openWorkflowRegularFile(path string) (*os.File, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("expected a regular file")
+	}
+	return os.Open(path) // #nosec G304 -- workflow assets are generated or configured by the scenario author.
 }
 
 func normalizeWorkflowStory(id string, story WorkflowStory) WorkflowStory {

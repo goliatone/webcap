@@ -30,6 +30,7 @@ func writeWorkflowReport(w io.Writer, result pkgwebcap.WorkflowReportResult) err
 		fmt.Sprintf("Diff dir: %s", result.DiffDir),
 		fmt.Sprintf("Stories: %d", len(result.Stories)),
 		fmt.Sprintf("Entries: %d", len(result.Entries)),
+		fmt.Sprintf("Comparison coverage: %s", result.ComparisonCoverage()),
 		fmt.Sprintf("Needs attention: %d", workflowAttentionCount(result.Entries)),
 	); err != nil {
 		return err
@@ -45,6 +46,7 @@ func writeWorkflowRunReport(w io.Writer, result WorkflowRunReportResult) error {
 		fmt.Sprintf("Status: %s", firstNonEmpty(result.Report.Status.Label, result.Report.Status.Level)),
 		fmt.Sprintf("Report: %s", result.Report.ReportPath),
 		fmt.Sprintf("Metadata: %s", result.Report.MetadataPath),
+		fmt.Sprintf("Comparison coverage: %s", result.Report.ComparisonCoverage()),
 		fmt.Sprintf("Needs attention: %d", workflowAttentionCount(result.Report.Entries)),
 	); err != nil {
 		return err

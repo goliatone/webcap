@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // workflowReportFuncs provides template helper functions for arithmetic operations.
@@ -77,6 +78,7 @@ const workflowReportStylesheet = `/* Webcap Review Report - Dark Developer Tool 
   --shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
   margin: 0;
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
@@ -154,7 +156,7 @@ a:hover { color: var(--accent-hover); }
 
 /* Main Content */
 .main-content {
-  flex: 1; margin-left: var(--sidebar-width);
+  flex: 1; min-width: 0; margin-left: var(--sidebar-width);
   transition: margin-left 0.2s ease;
   min-height: 100vh; display: flex; flex-direction: column;
 }
@@ -378,7 +380,7 @@ a:hover { color: var(--accent-hover); }
 /* Warning Block */
 .warning-block {
   background: var(--warning-bg); border: 1px solid var(--warning-border);
-  border-left: 3px solid var(--warning); border-radius: var(--radius);
+  border-radius: var(--radius);
   padding: 12px 16px; margin: 16px 0;
 }
 .warning-block-title { font-size: 13px; font-weight: 600; color: var(--warning); margin: 0 0 4px; }
@@ -615,6 +617,8 @@ a:hover { color: var(--accent-hover); }
   opacity: 0.5; cursor: default;
 }
 .lightbox-message { margin: 0; color: var(--text-secondary); font-size: 13px; overflow-wrap: anywhere; }
+.lightbox-decision { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lightbox-decision .decision-btn { min-height: 32px; padding: 4px 12px; font-size: 12px; }
 .lightbox-guidance-body {
   display: flex; flex-direction: column; gap: 8px;
 }
@@ -715,6 +719,243 @@ a:hover { color: var(--accent-hover); }
 .empty-state-title { font-size: 16px; font-weight: 600; color: var(--text); margin-bottom: 8px; }
 .empty-state-description { font-size: 14px; color: var(--text-muted); max-width: 400px; }
 
+/* Review workflow: overview */
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.status-text-error { color: #fca5a5; }
+.status-text-warning { color: #fcd34d; }
+.status-text-info { color: #93c5fd; }
+.status-text-success { color: #86efac; }
+.status-text-accent { color: var(--accent-hover); }
+.status-symbol::before { font-size: 11px; }
+.status-symbol.status-text-error::before { content: '■'; }
+.status-symbol.status-text-warning::before { content: '▲'; }
+.status-symbol.status-text-info::before { content: '●'; }
+.status-symbol.status-text-success::before { content: '✓'; }
+.overview-head { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; margin-bottom: 20px; }
+.overview-head .summary-header { flex: 999 1 520px; min-width: 0; margin-bottom: 0; }
+.signoff-banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px;
+  padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-card);
+}
+.signoff-banner[data-state="blocked"] { border-color: var(--error-border); background: var(--error-bg); }
+.signoff-banner[data-state="ready"] { border-color: var(--success-border); background: var(--success-bg); }
+.signoff-banner-symbol { font-size: 14px; color: var(--text-secondary); }
+.signoff-banner[data-state="blocked"] .signoff-banner-symbol { color: #fca5a5; }
+.signoff-banner[data-state="ready"] .signoff-banner-symbol { color: #86efac; }
+.signoff-banner-text { flex: 1 1 260px; color: var(--text-secondary); }
+.signoff-banner-text strong { color: var(--text); }
+.run-card {
+  flex: 1 1 320px; padding: 16px; border: 1px solid var(--border);
+  border-radius: var(--radius-lg); background: var(--bg-card);
+}
+.run-card-progress-label { display: flex; justify-content: space-between; font-size: 13px; color: var(--text-secondary); }
+.run-card-progress-label .mono { color: var(--text); }
+.progress-track { display: block; height: 6px; margin: 8px 0 14px; border-radius: 3px; background: var(--bg-muted); overflow: hidden; }
+.progress-fill { display: block; height: 100%; width: 0; background: var(--success); transition: width 0.2s; }
+.run-card-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; margin: 0; font-size: 12px; }
+.run-card-details dt { color: var(--text-muted); }
+.run-card-details dd { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.distribution {
+  padding: 16px 20px; margin-bottom: 20px; border: 1px solid var(--border);
+  border-radius: var(--radius-lg); background: var(--bg-card);
+}
+.distribution-bar { display: flex; gap: 2px; height: 12px; border-radius: 4px; overflow: hidden; background: var(--bg-muted); }
+.distribution-segment { display: block; min-width: 4px; }
+.segment-error { background: #f87171; }
+.segment-warning { background: #fbbf24; }
+.segment-info { background: #60a5fa; }
+.segment-success { background: #4ade80; }
+.distribution-legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px 24px; margin-top: 14px; }
+.distribution-label { font-size: 12px; font-weight: 500; }
+.distribution-value { font-size: 24px; font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.distribution-note { font-size: 12px; color: var(--text-muted); }
+.distribution-coverage { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--border-muted); font-size: 12px; }
+.distribution-coverage-label { color: var(--text); font-weight: 500; margin-right: 6px; }
+.filter-group { display: flex; flex-wrap: wrap; gap: 6px; }
+.filter-bar .filter-group + .filter-group { padding-left: 8px; border-left: 1px solid var(--border); }
+.search-field { flex: 1 1 220px; display: flex; }
+.search-field input {
+  flex: 1; min-width: 0; height: 32px; padding: 0 12px; font: inherit; font-size: 13px;
+  color: var(--text); background: var(--bg-subtle); border: 1px solid var(--border-focus); border-radius: var(--radius);
+}
+.search-field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.segmented { display: inline-flex; padding: 3px; gap: 2px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-subtle); }
+.segmented-btn {
+  padding: 4px 10px; font: inherit; font-size: 12px; font-weight: 500; color: var(--text-secondary);
+  background: transparent; border: 0; border-radius: var(--radius); cursor: pointer;
+}
+.segmented-btn:hover { color: var(--text); }
+.segmented-btn.active { background: var(--accent-bg); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-border); }
+.segmented-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.empty-state-command {
+  margin-top: 16px; padding: 8px 12px; border: 1px solid var(--border);
+  border-radius: var(--radius); background: var(--bg-card); font-size: 12px; color: var(--text-secondary);
+}
+
+/* Triage list */
+.triage { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-card); overflow: hidden; container-type: inline-size; }
+.triage-head, .triage-row {
+  display: grid; align-items: center; gap: 12px;
+  grid-template-columns: minmax(180px, 2.4fr) minmax(120px, 1.3fr) 64px minmax(90px, 1.2fr) minmax(56px, 0.8fr) minmax(80px, 1fr);
+}
+.triage-head { padding: 10px 16px; font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted); background: var(--bg-subtle); border-bottom: 1px solid var(--border); }
+.triage-num { text-align: right; }
+.triage-group[hidden] { display: none; }
+.triage-group + .triage-group { border-top: 1px solid var(--border); }
+.triage-group-title { display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px 16px 6px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.triage-group-count { font-weight: 500; color: var(--text-muted); }
+.triage-list { list-style: none; margin: 0; padding: 0; }
+.triage-list li[hidden] { display: none; }
+.triage-row {
+  width: 100%; padding: 10px 16px; border: 0; border-top: 1px solid var(--border-muted);
+  background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.triage-row:hover { background: var(--bg-muted); }
+.triage-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.triage-row.active { background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent-border); }
+.triage-screen { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.triage-thumb {
+  flex: none; width: 80px; height: 50px; border-radius: var(--radius-sm); overflow: hidden;
+  background: var(--bg-subtle); border: 1px solid var(--border-focus);
+}
+.triage-thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.triage-name { display: grid; min-width: 0; }
+.triage-label { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.triage-meta { font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.triage-status { display: grid; justify-items: start; gap: 4px; }
+.triage-outcome { font-size: 11px; color: var(--text-muted); }
+.triage-semantic { color: var(--text-secondary); font-size: 12px; }
+.triage-stories { font-size: 11px; color: var(--accent); overflow-wrap: anywhere; }
+.triage-decision, .review-queue-mark { font-size: 12px; color: var(--text-muted); }
+[data-decision-state="approve"] { color: #86efac; }
+[data-decision-state="flag"] { color: #fca5a5; }
+[data-decision-state="rebaseline"] { color: var(--accent-hover); }
+@container (max-width: 700px) {
+  .triage-head { display: none; }
+  .triage-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .triage-semantic, .triage-stories { display: none; }
+  .triage-screen { grid-column: 1 / -1; }
+  .triage-num { text-align: left; }
+}
+
+/* Review workspace */
+.review-layout { display: grid; grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 1000px) { .review-layout { grid-template-columns: 1fr; } }
+.review-queue {
+  position: sticky; top: 12px; max-height: calc(100vh - 100px); overflow-y: auto;
+  padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-card);
+}
+@media (max-width: 1000px) { .review-queue { position: static; max-height: 260px; } }
+.review-queue-head { display: flex; justify-content: space-between; padding: 4px 8px 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted); }
+.review-queue-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.review-queue-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 8px;
+  border: 0; border-radius: var(--radius); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.review-queue-item:hover { background: var(--bg-muted); }
+.review-queue-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.review-queue-item[aria-current="true"] { background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent-border); }
+.review-queue-main { flex: 1; min-width: 0; display: grid; }
+.review-queue-label { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-queue-meta { font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-queue-note { margin: 8px 8px 4px; font-size: 12px; color: var(--text-muted); }
+.review-stage { min-width: 0; }
+.decision-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; padding: 12px;
+  border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-card);
+}
+.decision-actions, .story-signoff-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.decision-btn {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 14px;
+  font: inherit; font-size: 13px; font-weight: 600; border-radius: var(--radius); cursor: pointer;
+  border: 1px solid var(--border-focus); background: var(--bg-muted); color: var(--text);
+}
+.decision-btn .kbd { min-width: 18px; padding: 0 4px; font-size: 10px; }
+.decision-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.decision-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.decision-approve { color: #86efac; border-color: var(--success-border); background: var(--success-bg); }
+.decision-flag { color: #fca5a5; border-color: var(--error-border); background: var(--error-bg); }
+.decision-rebaseline { color: var(--accent-hover); border-color: var(--accent-border); background: var(--accent-bg); }
+.decision-approve[aria-pressed="true"] { background: #4ade80; border-color: #4ade80; color: #052e16; }
+.decision-flag[aria-pressed="true"] { background: #f87171; border-color: #f87171; color: #450a0a; }
+.decision-rebaseline[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #1e1037; }
+.decision-note { flex: 1 1 240px; display: flex; }
+.decision-note textarea {
+  flex: 1; min-height: 36px; padding: 8px 10px; resize: vertical; font: inherit; font-size: 13px;
+  color: var(--text); background: var(--bg-subtle); border: 1px solid var(--border-focus); border-radius: var(--radius);
+}
+.decision-note textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.decision-status { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--text-muted); }
+.compare-swipe { display: none; }
+.screen-detail-view[data-compare-mode="swipe"] .compare-grid { grid-template-columns: 1fr; }
+.screen-detail-view[data-compare-mode="swipe"] .compare-panel { display: none; }
+.screen-detail-view[data-compare-mode="swipe"] .compare-swipe { display: block; }
+.compare-panel-hint { font-size: 11px; color: var(--text-muted); }
+.compare-swipe .compare-slider { aspect-ratio: auto; background: #0a0a0a; }
+.compare-swipe .compare-slider-reference { position: relative; }
+.compare-swipe .compare-slider-reference img, .compare-swipe .compare-slider-current img { height: auto; object-fit: initial; display: block; }
+.compare-swipe .compare-slider-current { display: block; }
+label.evidence-item { cursor: pointer; }
+.decision-hint { flex-basis: 100%; margin: 0; font-size: 12px; color: #fcd34d; }
+.evidence-check, .criterion input {
+  width: 18px; height: 18px; flex-shrink: 0; margin: 2px 0 0; accent-color: var(--accent); cursor: pointer;
+}
+.evidence-id, .evidence-text { display: block; }
+.criterion { display: flex; align-items: flex-start; gap: 12px; cursor: pointer; }
+.save-status { align-self: center; font-size: 12px; color: var(--text-muted); }
+.save-status[data-state="error"] { color: #fcd34d; }
+
+/* Story sign-off */
+.story-list-item-signoff { font-size: 11px; color: var(--text-muted); }
+.story-list-item-signoff:empty { display: none; }
+.story-signoff {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 14px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-subtle);
+}
+.story-signoff-status { margin: 0; font-size: 13px; color: var(--text-secondary); }
+
+/* Sign-off view */
+.signoff-layout { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+.signoff-main { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.signoff-progress { font-size: 12px; color: var(--text-secondary); }
+.signoff-title { margin: 4px 0 6px; font-size: 24px; font-weight: 600; }
+.signoff-lede { margin: 0; max-width: 680px; color: var(--text-secondary); }
+.signoff-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.signoff-stat { padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-card); }
+.signoff-stat[data-active="true"] { border-color: var(--error-border); background: var(--error-bg); }
+.signoff-stat-label { font-size: 12px; font-weight: 500; }
+.signoff-stat-value { font-size: 28px; font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.signoff-stat-total { font-size: 16px; color: var(--text-muted); }
+.signoff-stat-note { font-size: 12px; color: var(--text-muted); }
+.signoff-section { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-card); overflow: hidden; }
+.signoff-section-title { margin: 0; padding: 12px 16px; font-size: 14px; font-weight: 600; border-bottom: 1px solid var(--border); }
+.signoff-list { list-style: none; margin: 0; padding: 0; }
+.signoff-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--border-muted); }
+.signoff-list li:first-child { border-top: 0; }
+.signoff-list-main { flex: 1 1 260px; min-width: 0; }
+.signoff-list-title { font-weight: 500; }
+.signoff-list-note { font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.signoff-empty { padding: 12px 16px; margin: 0; font-size: 13px; color: var(--text-muted); }
+.signoff-chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 16px; }
+.signoff-chips:empty { display: none; }
+.signoff-chip { padding: 4px 10px; border: 1px solid var(--border-focus); border-radius: var(--radius); background: var(--bg-subtle); font-size: 12px; }
+.export-panel {
+  flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 12px;
+  border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-card);
+}
+.export-tabs { align-self: flex-start; }
+.export-preview {
+  margin: 0; padding: 14px; max-height: 420px; overflow: auto; font-size: 12px; line-height: 1.6;
+  color: var(--text-secondary); background: var(--bg-subtle); border: 1px solid var(--border); border-radius: var(--radius); white-space: pre;
+}
+.export-preview:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.export-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.export-note { margin: 0; font-size: 12px; color: var(--text-muted); }
+.export-panel [data-review-reset] { align-self: flex-start; }
+
 /* Scrollbar */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--bg-subtle); }
@@ -733,7 +974,8 @@ a:hover { color: var(--accent-hover); }
 
 /* Print Styles */
 @media print {
-  .sidebar, .kbd-hints, .lightbox, .topbar-actions, .filter-bar { display: none !important; }
+  .sidebar, .kbd-hints, .lightbox, .topbar-actions, .filter-bar, .review-queue, .export-panel, .decision-actions, .story-signoff-actions, .signoff-banner button { display: none !important; }
+  .triage-group[hidden], .triage-list li[hidden] { display: block !important; }
   .main-content { margin-left: 0 !important; }
   .app { display: block; }
   .view-content { display: block !important; page-break-inside: avoid; margin-bottom: 40px; }
@@ -786,6 +1028,12 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
           </svg>
           <span class="sidebar-nav-label">Stories</span>
         </button>
+        <button type="button" class="sidebar-nav-item" data-nav="signoff" aria-label="Sign-off">
+          <svg class="sidebar-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M20 6 9 17l-5-5"/>
+          </svg>
+          <span class="sidebar-nav-label">Sign-off</span>
+        </button>
       </nav>
       <div class="sidebar-footer">
         <button type="button" class="sidebar-toggle" id="sidebar-toggle">
@@ -802,6 +1050,8 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
       <div class="topbar">
         <div class="topbar-title">{{ .ScenarioLabel }}</div>
         <div class="topbar-actions">
+          <span class="save-status" id="save-status" role="status"></span>
+          <button type="button" class="btn btn-sm btn-primary" data-open-signoff>Export review</button>
           <button type="button" class="btn btn-sm btn-secondary" onclick="window.print()">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/>
@@ -813,70 +1063,90 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
       </div>
 
       <main class="content">
-        <!-- Summary Header -->
-        <div class="summary-header">
-          <h1>{{ .ScenarioLabel }}</h1>
-          <p class="lede">{{ .ScenarioDescription }}</p>
-          <div class="summary-meta">
-            <span class="summary-meta-item">
-              <span class="badge badge-{{ .ReportStatus.Level }}">{{ .ReportStatus.Label }}</span>
-            </span>
-            <span class="summary-meta-item">
-              <span class="mono">Generated {{ .GeneratedAt }}</span>
-            </span>
-            <span class="summary-meta-item">
-              <span class="mono">{{ .BaseURL }}</span>
-            </span>
-            {{ if .ReportStatus.Summary }}
-            <span class="summary-meta-item">{{ .ReportStatus.Summary }}</span>
-            {{ end }}
-          </div>
-        </div>
-
-        <!-- Metrics -->
-        <div class="metrics">
-          <div class="metric-card">
-            <div class="metric-label">Screens</div>
-            <div class="metric-value">{{ .ScreenCount }}</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-label">Stories</div>
-            <div class="metric-value">{{ .StoryCount }}</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-label">Review</div>
-            <div class="metric-value{{ if gt .ReviewCount 0 }} success{{ end }}">{{ .ReviewCount }}</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-label">Attention</div>
-            <div class="metric-value{{ if gt .AttentionCount 0 }} warning{{ end }}">{{ .AttentionCount }}</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-label">Missing</div>
-            <div class="metric-value{{ if gt (add .MissingCurrent .MissingReference) 0 }} error{{ end }}">{{ add .MissingCurrent .MissingReference }}</div>
-          </div>
-        </div>
-
         <!-- Overview View -->
-        <div id="view-overview" class="view-content active">
-          <p class="comparison-context" data-comparison-coverage>{{ .Coverage }}</p>
+        <div id="view-overview" class="view-content active" data-review-key="{{ .ReviewKey }}" data-scenario-id="{{ .ScenarioID }}" data-generated="{{ .GeneratedISO }}">
+          <div class="overview-head">
+            <div class="summary-header">
+              <h1>{{ .ScenarioLabel }}</h1>
+              {{ if .ScenarioDescription }}<p class="lede">{{ .ScenarioDescription }}</p>{{ end }}
+              <div class="summary-meta">
+                <span class="summary-meta-item">
+                  <span class="badge badge-{{ .ReportStatus.Level }}">{{ .ReportStatus.Label }}</span>
+                </span>
+                {{ if .ReportStatus.Summary }}
+                <span class="summary-meta-item">{{ .ReportStatus.Summary }}</span>
+                {{ end }}
+              </div>
+              <div class="signoff-banner" data-signoff-banner data-state="open" role="status">
+                <span class="signoff-banner-symbol" aria-hidden="true" data-banner-symbol>●</span>
+                <span class="signoff-banner-text"><strong data-banner-title>Review not started.</strong> <span data-banner-detail></span></span>
+                <button type="button" class="btn btn-sm btn-secondary" data-banner-action>Start review</button>
+              </div>
+            </div>
+            <section class="run-card" aria-label="Run details">
+              <div class="run-card-progress-label"><span>Decisions</span><span class="mono" data-decision-progress>0 / {{ .ScreenCount }}</span></div>
+              <div class="progress-track" aria-hidden="true"><span class="progress-fill" data-decision-progress-bar></span></div>
+              <dl class="run-card-details">
+                <dt>Generated</dt><dd class="mono">Generated {{ .GeneratedAt }}</dd>
+                {{ if .BaseURL }}<dt>Base URL</dt><dd class="mono">{{ .BaseURL }}</dd>{{ end }}
+                <dt>Captures</dt><dd class="mono">{{ .ScreenCount }} screens · {{ .StoryCount }} stories</dd>
+                {{ if .Viewports }}<dt>Viewports</dt><dd class="mono">{{ range $i, $v := .Viewports }}{{ if $i }} · {{ end }}{{ $v }}{{ end }}</dd>{{ end }}
+                {{ if or .ReferenceSources .UnspecifiedReferences }}<dt>Reference</dt><dd class="mono">{{ range $i, $v := .ReferenceSources }}{{ if $i }} · {{ end }}{{ $v }}{{ end }}{{ if .UnspecifiedReferences }}{{ if .ReferenceSources }} · {{ end }}{{ .UnspecifiedReferences }} without a source{{ end }}</dd>{{ end }}
+                {{ if or .MissingCurrent .MissingReference }}<dt>Missing</dt><dd class="mono status-text-error">{{ if .MissingCurrent }}{{ .MissingCurrent }} current{{ end }}{{ if and .MissingCurrent .MissingReference }} · {{ end }}{{ if .MissingReference }}{{ .MissingReference }} reference{{ end }}</dd>{{ end }}
+              </dl>
+            </section>
+          </div>
+
+          {{ if gt .ScreenCount 0 }}
+          <section class="distribution" aria-label="Status distribution">
+            <div class="distribution-bar" aria-hidden="true">
+              {{ if .StatusCounts.Error }}<span class="distribution-segment segment-error" style="flex: {{ .StatusCounts.Error }}"></span>{{ end }}
+              {{ if .StatusCounts.Warning }}<span class="distribution-segment segment-warning" style="flex: {{ .StatusCounts.Warning }}"></span>{{ end }}
+              {{ if .StatusCounts.Info }}<span class="distribution-segment segment-info" style="flex: {{ .StatusCounts.Info }}"></span>{{ end }}
+              {{ if .StatusCounts.Success }}<span class="distribution-segment segment-success" style="flex: {{ .StatusCounts.Success }}"></span>{{ end }}
+            </div>
+            <div class="distribution-legend">
+              <div class="distribution-item"><div class="distribution-label status-text-error"><span aria-hidden="true">■</span> Error</div><div class="distribution-value">{{ .StatusCounts.Error }}</div><div class="distribution-note">Missing assets or failing semantic policy</div></div>
+              <div class="distribution-item"><div class="distribution-label status-text-warning"><span aria-hidden="true">▲</span> Warning</div><div class="distribution-value">{{ .StatusCounts.Warning }}</div><div class="distribution-note">Capture issues or comparison unavailable</div></div>
+              <div class="distribution-item"><div class="distribution-label status-text-info"><span aria-hidden="true">●</span> Review</div><div class="distribution-value">{{ .StatusCounts.Info }}</div><div class="distribution-note">Changed and needs a decision</div></div>
+              <div class="distribution-item"><div class="distribution-label status-text-success"><span aria-hidden="true">✓</span> Ready</div><div class="distribution-value">{{ .StatusCounts.Success }}</div><div class="distribution-note">Unchanged or current only</div></div>
+            </div>
+            <p class="comparison-context distribution-coverage" data-comparison-coverage><span class="distribution-coverage-label">Comparison</span> {{ .Coverage }}</p>
+          </section>
+          {{ end }}
+
           <!-- Filter Chips -->
           <div class="filter-bar">
-            <button type="button" class="filter-chip active" data-filter="all" aria-pressed="true">
-              All <span class="filter-chip-count">{{ .ScreenCount }}</span>
-            </button>
-            <button type="button" class="filter-chip" data-filter="success" aria-pressed="false">
-              Ready <span class="filter-chip-count" data-count-success>0</span>
-            </button>
-            <button type="button" class="filter-chip" data-filter="info" aria-pressed="false">
-              Review <span class="filter-chip-count" data-count-info>0</span>
-            </button>
-            <button type="button" class="filter-chip" data-filter="warning" aria-pressed="false">
-              Warning <span class="filter-chip-count" data-count-warning>0</span>
-            </button>
-            <button type="button" class="filter-chip" data-filter="error" aria-pressed="false">
-              Error <span class="filter-chip-count" data-count-error>0</span>
-            </button>
+            <div class="filter-group" role="group" aria-label="Status">
+              <button type="button" class="filter-chip active" data-filter="all" aria-pressed="true">
+                All <span class="filter-chip-count">{{ .ScreenCount }}</span>
+              </button>
+              <button type="button" class="filter-chip" data-filter="success" aria-pressed="false">
+                Ready <span class="filter-chip-count" data-count-success>0</span>
+              </button>
+              <button type="button" class="filter-chip" data-filter="info" aria-pressed="false">
+                Review <span class="filter-chip-count" data-count-info>0</span>
+              </button>
+              <button type="button" class="filter-chip" data-filter="warning" aria-pressed="false">
+                Warning <span class="filter-chip-count" data-count-warning>0</span>
+              </button>
+              <button type="button" class="filter-chip" data-filter="error" aria-pressed="false">
+                Error <span class="filter-chip-count" data-count-error>0</span>
+              </button>
+            </div>
+            <div class="filter-group" role="group" aria-label="Decision">
+              <button type="button" class="filter-chip active" data-decision-filter="any" aria-pressed="true">Any decision</button>
+              <button type="button" class="filter-chip" data-decision-filter="open" aria-pressed="false">Needs decision <span class="filter-chip-count" data-count-open>0</span></button>
+              <button type="button" class="filter-chip" data-decision-filter="decided" aria-pressed="false">Decided <span class="filter-chip-count" data-count-decided>0</span></button>
+            </div>
+            <label class="search-field">
+              <span class="visually-hidden">Search captures</span>
+              <input type="search" id="screen-search" placeholder="Search screen, route or story ( / )" autocomplete="off">
+            </label>
+            <div class="segmented" role="group" aria-label="Overview layout">
+              <button type="button" class="segmented-btn active" data-layout="list" aria-pressed="true">List</button>
+              <button type="button" class="segmented-btn" data-layout="gallery" aria-pressed="false">Gallery</button>
+            </div>
           </div>
 
           <div class="overview-layout{{ if gt .StoryCount 0 }} with-stories{{ end }}">
@@ -887,9 +1157,47 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
                   <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 9h6v6H9z"/>
                 </svg>
                 <div class="empty-state-title">No Screens Captured</div>
-                <div class="empty-state-description">Run the capture workflow to generate screen comparisons.</div>
+                <div class="empty-state-description">This report was generated before any capture ran. Capture and build the gallery in one step, then reload this file.</div>
+                <code class="empty-state-command">webcap workflow capture-scenario --run-report workflow.yaml</code>
               </div>
               {{ else }}
+              <div class="triage" data-overview-layout="list">
+                <div class="triage-head" aria-hidden="true">
+                  <span>Screen</span><span>Status</span><span class="triage-num">Δ pixels</span><span>Semantic</span><span>Stories</span><span>Decision</span>
+                </div>
+                {{ range .TriageGroups }}
+                <section class="triage-group" data-triage-group="{{ .Level }}">
+                  <h2 class="triage-group-title"><span class="status-symbol status-text-{{ .Level }}" aria-hidden="true"></span>{{ .Title }} <span class="triage-group-count" data-triage-count>{{ len .Entries }}</span></h2>
+                  <ul class="triage-list">
+                    {{ range .Entries }}
+                    {{ $outcome := .ComparisonOutcome }}
+                    <li data-triage-item="{{ .ScreenID }}">
+                      <button type="button" class="triage-row" data-triage-screen="{{ .ScreenID }}" data-row-status="{{ .Status.Level }}"
+                              data-search="{{ .Label }} {{ .ScreenID }} {{ .Route }} {{ .StoryIDs }} {{ .StateGroup }}">
+                        <span class="triage-screen">
+                          <span class="triage-thumb">{{ if .CurrentImageRelative }}<img src="{{ .CurrentImageRelative }}" alt="" loading="lazy">{{ end }}</span>
+                          <span class="triage-name">
+                            <span class="triage-label">{{ .Label }}</span>
+                            <span class="triage-meta mono">{{ if .Route }}{{ .Route }}{{ else }}{{ .ScreenID }}{{ end }}</span>
+                            <span class="triage-meta mono">{{ if .StateGroup }}{{ .StateGroup }} · {{ end }}{{ .ViewportLabel }}</span>
+                          </span>
+                        </span>
+                        <span class="triage-status">
+                          <span class="pill pill-{{ .Status.Level }}">{{ .Status.Label }}</span>
+                          <span class="triage-outcome">{{ $outcome }}</span>
+                        </span>
+                        <span class="triage-num mono">{{ with .ChangedLabel }}{{ . }}{{ else }}—{{ end }}</span>
+                        <span class="triage-semantic">{{ with .SemanticLabel }}{{ . }}{{ else }}—{{ end }}</span>
+                        <span class="triage-stories mono">{{ .StoryIDs }}</span>
+                        <span class="triage-decision" data-decision-mark="{{ .ScreenID }}">Open</span>
+                      </button>
+                    </li>
+                    {{ end }}
+                  </ul>
+                </section>
+                {{ end }}
+              </div>
+              <div class="gallery" data-overview-layout="gallery" hidden>
               {{ range .ScreenGroups }}
               <section class="screen-group">
                 {{ if .Label }}<h2 class="screen-group-title">{{ .Label }}</h2>{{ end }}
@@ -918,6 +1226,7 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
                 </div>
               </section>
               {{ end }}
+              </div>
               <div class="empty-state" id="filter-empty" hidden>
                 <p role="status">No captures match this filter.</p>
                 <button type="button" class="btn btn-secondary" id="clear-filter">Clear filter</button>
@@ -959,9 +1268,30 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
             <div class="empty-state-description">Screens will appear here after capture.</div>
           </div>
           {{ else }}
+          <div class="review-layout">
+          <nav class="review-queue" aria-label="Review queue">
+            <div class="review-queue-head"><span data-queue-title>All captures</span><span class="mono" aria-hidden="true">← →</span></div>
+            <ul class="review-queue-list" data-queue-list>
+              {{ range .Entries }}
+              <li data-queue-item="{{ .ScreenID }}">
+                <button type="button" class="review-queue-item" data-queue-screen="{{ .ScreenID }}">
+                  <span class="status-symbol status-text-{{ .Status.Level }}" aria-hidden="true"></span>
+                  <span class="review-queue-main">
+                    <span class="review-queue-label">{{ .Label }}</span>
+                    <span class="review-queue-meta mono">{{ .ViewportLabel }}{{ with .ChangedLabel }} · {{ . }}{{ end }} · {{ .Status.Label }}</span>
+                  </span>
+                  <span class="review-queue-mark" data-decision-mark="{{ .ScreenID }}"></span>
+                </button>
+              </li>
+              {{ end }}
+            </ul>
+            <p class="review-queue-note" data-queue-note hidden></p>
+          </nav>
+          <div class="review-stage">
           {{ range $index, $entry := .Entries }}
           {{ $outcome := $entry.ComparisonOutcome }}
           <div class="screen-detail-view" data-screen-index="{{ $index }}" data-screen-id="{{ $entry.ScreenID }}"
+               data-label="{{ $entry.Label }}" data-status="{{ $entry.Status.Level }}" data-status-label="{{ $entry.Status.Label }}" data-changed="{{ $entry.ChangedLabel }}"
                data-current="{{ $entry.CurrentImageRelative }}" data-reference="{{ $entry.ReferenceImageRelative }}" data-diff="{{ $entry.DiffImageRelative }}"
                data-coverage="{{ $outcome }}" data-reference-source="{{ $entry.ReferenceLabel }}"
                data-compare-mode="side-by-side" data-viewport="{{ $entry.ViewportLabel }}"{{ if ne $index 0 }} hidden{{ end }}>
@@ -983,6 +1313,7 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
                   <div class="compare-controls">
                     {{ if and $entry.CurrentImageRelative $entry.ReferenceImageRelative }}
                     <button type="button" class="compare-mode-btn active" data-screen-index="{{ $index }}" data-mode="side-by-side" aria-pressed="true">Side by Side</button>
+                    {{ if $entry.DiffImageRelative }}<button type="button" class="compare-mode-btn" data-screen-index="{{ $index }}" data-mode="swipe" aria-pressed="false">Swipe</button>{{ end }}
                     <button type="button" class="compare-mode-btn" data-screen-index="{{ $index }}" data-mode="diff-only" aria-pressed="false"{{ if not $entry.DiffImageRelative }} disabled{{ end }}>Diff Only</button>
                     {{ end }}
                     <button type="button" class="btn btn-sm btn-secondary" data-expand onclick="openLightbox()">
@@ -1002,6 +1333,21 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
                     <button type="button" class="btn btn-secondary btn-sm" data-review-step="1">Next →</button>
                   </div>
                 </div>
+
+                <section class="decision-bar" data-decision-bar="{{ $entry.ScreenID }}" aria-label="Decision for {{ $entry.Label }}">
+                  <div class="decision-actions" role="group" aria-label="Decision">
+                    <button type="button" class="decision-btn decision-approve" data-decision="approve" aria-pressed="false">Approve <kbd class="kbd">A</kbd></button>
+                    <button type="button" class="decision-btn decision-flag" data-decision="flag" aria-pressed="false">Flag bug <kbd class="kbd">F</kbd></button>
+                    <button type="button" class="decision-btn decision-rebaseline" data-decision="rebaseline" aria-pressed="false"{{ if not $entry.CurrentImageRelative }} disabled aria-describedby="rebaseline-hint-{{ $index }}"{{ end }}>Rebaseline <kbd class="kbd">B</kbd></button>
+                  </div>
+                  {{ if not $entry.CurrentImageRelative }}<p class="decision-hint" id="rebaseline-hint-{{ $index }}">Rebaseline needs a current image. Fix the capture and run the report again.</p>{{ end }}
+                  {{ if eq $entry.Status.Level "error" }}<p class="decision-hint">This capture is at Error level. Approving it needs a note that explains why.</p>{{ end }}
+                  <label class="decision-note">
+                    <span class="visually-hidden">Reviewer note</span>
+                    <textarea rows="1" data-decision-note placeholder="Add a note for this decision (N)"></textarea>
+                  </label>
+                  <p class="decision-status" data-decision-status>No decision yet</p>
+                </section>
 
                 {{ if $entry.Warnings }}
                 <div class="warning-block">
@@ -1026,6 +1372,21 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
                     <div class="compare-panel-header"><span class="compare-panel-title">Reference</span></div>
                     <div class="compare-panel-body">
                       <button type="button" class="compare-image" aria-label="Expand reference image" onclick="openLightbox('reference')"><img src="{{ $entry.ReferenceImageRelative }}" alt="Reference"></button>
+                    </div>
+                  </div>
+                  {{ end }}
+                  {{ if and $entry.CurrentImageRelative $entry.ReferenceImageRelative $entry.DiffImageRelative }}
+                  <div class="compare-panel compare-swipe" data-panel-kind="swipe">
+                    <div class="compare-panel-header"><span class="compare-panel-title">Current ◂ ▸ Reference</span><span class="compare-panel-hint mono">← → Home End</span></div>
+                    <div class="compare-slider" data-slider>
+                      <div class="compare-slider-reference"><img src="{{ $entry.ReferenceImageRelative }}" alt="Reference"></div>
+                      <div class="compare-slider-current"><img src="{{ $entry.CurrentImageRelative }}" alt="Current"></div>
+                      <div class="compare-slider-handle" aria-hidden="true"></div>
+                      <div class="compare-slider-labels">
+                        <span class="compare-slider-label">Current</span>
+                        <span class="compare-slider-label">Reference</span>
+                      </div>
+                      <input class="compare-slider-input" type="range" min="0" max="100" value="50" aria-label="Swipe between current and reference">
                     </div>
                   </div>
                   {{ end }}
@@ -1098,11 +1459,11 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
                     <span class="evidence-panel-title">Expected <span class="evidence-panel-count">{{ len $entry.ExpectedElements }}</span></span>
                   </div>
                   <div class="evidence-panel-body">
-                    {{ range $entry.ExpectedElements }}
-                    <div class="evidence-item">
-                      <div class="evidence-checkbox" onclick="this.classList.toggle('checked')"></div>
-                      <div class="evidence-content"><div class="evidence-text">{{ . }}</div></div>
-                    </div>
+                    {{ range $checkIndex, $element := $entry.ExpectedElements }}
+                    <label class="evidence-item">
+                      <input type="checkbox" class="evidence-check" data-check-key="screen:{{ $entry.ScreenID }}:expected:{{ $checkIndex }}">
+                      <span class="evidence-content"><span class="evidence-text">{{ $element }}</span></span>
+                    </label>
                     {{ end }}
                   </div>
                 </div>
@@ -1114,16 +1475,16 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
                     <span class="evidence-panel-title">Evidence <span class="evidence-panel-count">{{ len $entry.Evidence }}</span></span>
                   </div>
                   <div class="evidence-panel-body">
-                    {{ range $entry.Evidence }}
-                    <div class="evidence-item">
-                      <div class="evidence-checkbox" onclick="this.classList.toggle('checked')"></div>
-                      <div class="evidence-content">
-                        <div class="evidence-id">{{ .ID }}</div>
-                        <div class="evidence-text">{{ .Text }}</div>
-                        {{ range .Notes }}<div class="evidence-text">{{ . }}</div>{{ end }}
-                        {{ range .ExpectedSelectors }}<div class="evidence-text"><code>{{ . }}</code></div>{{ end }}
-                      </div>
-                    </div>
+                    {{ range $checkIndex, $item := $entry.Evidence }}
+                    <label class="evidence-item">
+                      <input type="checkbox" class="evidence-check" data-check-key="screen:{{ $entry.ScreenID }}:evidence:{{ $checkIndex }}">
+                      <span class="evidence-content">
+                        <span class="evidence-id">{{ $item.ID }}</span>
+                        <span class="evidence-text">{{ $item.Text }}</span>
+                        {{ range $item.Notes }}<span class="evidence-text">{{ . }}</span>{{ end }}
+                        {{ range $item.ExpectedSelectors }}<span class="evidence-text"><code>{{ . }}</code></span>{{ end }}
+                      </span>
+                    </label>
                     {{ end }}
                   </div>
                 </div>
@@ -1162,6 +1523,8 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
             </div>
           </div>
           {{ end }}
+          </div>
+          </div>
           {{ end }}
         </div>
 
@@ -1184,6 +1547,7 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
                 <span class="story-list-item-main">
                   <span class="story-list-item-id">{{ $story.StoryID }}</span>
                   <span class="story-list-item-title">{{ $story.Story.Title }}</span>
+                  <span class="story-list-item-signoff" data-story-mark="{{ $story.StoryID }}"></span>
                 </span>
                 <span class="pill pill-{{ $story.Status.Level }}">{{ $story.Status.Label }}</span>
               </button>
@@ -1199,6 +1563,13 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
                     <span class="badge badge-{{ $story.Status.Level }}">{{ $story.Status.Label }}</span>
                   </div>
                   <p class="comparison-context" data-comparison-coverage>{{ $story.Coverage }}</p>
+                  <div class="story-signoff" data-story-signoff="{{ $story.StoryID }}" data-story-screens="{{ range $i, $id := $story.ScreenIDs }}{{ if $i }} {{ end }}{{ $id }}{{ end }}">
+                    <p class="story-signoff-status" data-story-signoff-status></p>
+                    <div class="story-signoff-actions">
+                      <button type="button" class="decision-btn decision-flag" data-story-decision="rejected" aria-pressed="false">Reject story</button>
+                      <button type="button" class="decision-btn decision-approve" data-story-decision="signed_off" aria-pressed="false">Sign off story</button>
+                    </div>
+                  </div>
                 </div>
 
                 {{ if $story.ScreenIDs }}
@@ -1250,10 +1621,12 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
                 <div class="story-detail-section">
                   <div class="story-detail-section-title">Acceptance Criteria</div>
                   <ul class="acceptance-criteria">
-                    {{ range $story.Story.AcceptanceCriteria }}
+                    {{ range $criterionIndex, $criterion := $story.Story.AcceptanceCriteria }}
                     <li>
-                      <div class="evidence-checkbox" onclick="this.classList.toggle('checked')"></div>
-                      <span>{{ . }}</span>
+                      <label class="criterion">
+                        <input type="checkbox" class="evidence-check" data-check-key="story:{{ $story.StoryID }}:criteria:{{ $criterionIndex }}">
+                        <span>{{ $criterion }}</span>
+                      </label>
                     </li>
                     {{ end }}
                   </ul>
@@ -1273,6 +1646,47 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
             </div>
           </div>
           {{ end }}
+        </div>
+
+        <!-- Sign-off View -->
+        <div id="view-signoff" class="view-content">
+          <div class="signoff-layout">
+            <div class="signoff-main">
+              <div>
+                <div class="mono signoff-progress" data-signoff-progress></div>
+                <h2 class="signoff-title" data-signoff-title tabindex="-1">Sign-off</h2>
+                <p class="signoff-lede" data-signoff-lede></p>
+              </div>
+              <div class="signoff-stats">
+                <div class="signoff-stat"><div class="signoff-stat-label status-text-success">✓ Approved</div><div class="signoff-stat-value" data-stat="approve">0</div></div>
+                <div class="signoff-stat"><div class="signoff-stat-label status-text-accent">↻ Rebaseline</div><div class="signoff-stat-value" data-stat="rebaseline">0</div><div class="signoff-stat-note">Reference will update</div></div>
+                <div class="signoff-stat" data-stat-card="flag"><div class="signoff-stat-label status-text-error">■ Flagged</div><div class="signoff-stat-value" data-stat="flag">0</div><div class="signoff-stat-note">Blocks sign-off</div></div>
+                {{ if gt .StoryCount 0 }}<div class="signoff-stat"><div class="signoff-stat-label">Stories signed off</div><div class="signoff-stat-value"><span data-stat="stories">0</span><span class="signoff-stat-total"> / {{ .StoryCount }}</span></div></div>{{ end }}
+              </div>
+              <section class="signoff-section">
+                <h3 class="signoff-section-title">Blocking sign-off</h3>
+                <ul class="signoff-list" data-signoff-blockers></ul>
+              </section>
+              <section class="signoff-section">
+                <h3 class="signoff-section-title">Will rebaseline</h3>
+                <div class="signoff-chips" data-signoff-rebaseline></div>
+              </section>
+            </div>
+            <aside class="export-panel" aria-label="Export review">
+              <div class="segmented export-tabs" role="group" aria-label="Export format">
+                <button type="button" class="segmented-btn active" data-export-format="json" aria-pressed="true">review.json</button>
+                <button type="button" class="segmented-btn" data-export-format="markdown" aria-pressed="false">Markdown</button>
+              </div>
+              <pre class="export-preview mono" data-export-preview tabindex="0" aria-label="Export preview"></pre>
+              <div class="export-actions">
+                <button type="button" class="btn btn-primary" data-export-download>Download review.json</button>
+                <button type="button" class="btn btn-secondary" data-export-copy>Copy</button>
+                <button type="button" class="btn btn-secondary" onclick="window.print()">Print / Save PDF</button>
+              </div>
+              <p class="export-note">Decisions are saved in this browser only. Keep the exported file next to <code>report.json</code> so an archived report carries its review.</p>
+              <button type="button" class="btn btn-ghost btn-sm" data-review-reset>Clear all decisions</button>
+            </aside>
+          </div>
         </div>
       </main>
     </div>
@@ -1312,6 +1726,12 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
         <button type="button" class="btn btn-secondary btn-sm" id="lightbox-guidance-toggle" aria-expanded="false" aria-controls="lightbox-guidance" hidden>Inspection guidance</button>
         <button type="button" class="btn btn-secondary btn-sm" id="lightbox-details" hidden>View capture details</button>
       </div>
+      <div class="lightbox-decision" role="group" aria-label="Decision">
+        <button type="button" class="decision-btn decision-approve" data-lb-decision="approve" aria-pressed="false">Approve <kbd class="kbd">A</kbd></button>
+        <button type="button" class="decision-btn decision-flag" data-lb-decision="flag" aria-pressed="false">Flag bug <kbd class="kbd">F</kbd></button>
+        <button type="button" class="decision-btn decision-rebaseline" data-lb-decision="rebaseline" aria-pressed="false">Rebaseline <kbd class="kbd">B</kbd></button>
+        <span class="lightbox-message" data-lb-decision-status role="status"></span>
+      </div>
       <p class="lightbox-message" id="lightbox-reference-source" hidden></p>
       <p class="lightbox-message" id="lightbox-message" role="status" hidden></p>
       <p class="lightbox-message" id="lightbox-pan-note" hidden>Scroll each image independently.</p>
@@ -1347,9 +1767,14 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
         <div class="kbd-hint"><kbd class="kbd">1</kbd> Overview</div>
         <div class="kbd-hint"><kbd class="kbd">2</kbd> Screens</div>
         <div class="kbd-hint"><kbd class="kbd">3</kbd> Stories</div>
+        <div class="kbd-hint"><kbd class="kbd">4</kbd> Sign-off</div>
         <div class="kbd-hint"><kbd class="kbd">←</kbd><kbd class="kbd">→</kbd> Navigate screens</div>
-        <div class="kbd-hint"><kbd class="kbd">Esc</kbd> Close lightbox</div>
-        <div class="kbd-hint"><kbd class="kbd">C</kbd><kbd class="kbd">R</kbd><kbd class="kbd">S</kbd><kbd class="kbd">D</kbd> Lightbox modes</div>
+        <div class="kbd-hint"><kbd class="kbd">A</kbd><kbd class="kbd">F</kbd><kbd class="kbd">B</kbd> Approve · flag · rebaseline</div>
+        <div class="kbd-hint"><kbd class="kbd">N</kbd> Note</div>
+        <div class="kbd-hint"><kbd class="kbd">C</kbd><kbd class="kbd">R</kbd><kbd class="kbd">S</kbd><kbd class="kbd">D</kbd> Current · reference · side by side · diff</div>
+        <div class="kbd-hint"><kbd class="kbd">W</kbd> Swipe</div>
+        <div class="kbd-hint"><kbd class="kbd">/</kbd> Search</div>
+        <div class="kbd-hint"><kbd class="kbd">Esc</kbd> Close viewer</div>
       </div>
     </div>
   </div>
@@ -1360,15 +1785,25 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
     const lightbox = document.getElementById('lightbox');
     const screenCards = document.querySelectorAll('.screen-card');
     const screenDetailViews = document.querySelectorAll('.screen-detail-view');
-    const filterChips = document.querySelectorAll('.filter-chip');
+    const filterChips = document.querySelectorAll('.filter-chip[data-filter]');
+    const decisionChips = document.querySelectorAll('.filter-chip[data-decision-filter]');
+    const triageRows = document.querySelectorAll('[data-triage-screen]');
+    const triageRowByID = new Map(Array.from(triageRows, row => [row.dataset.triageScreen, row]));
+    const searchTextByID = new Map(Array.from(triageRows, row => [row.dataset.triageScreen, row.dataset.search.toLowerCase()]));
+    const searchInput = document.getElementById('screen-search');
+    const queueList = document.querySelector('[data-queue-list]');
+    const queueItems = new Map(Array.from(document.querySelectorAll('[data-queue-item]'), item => [item.dataset.queueItem, item]));
     const screenByID = new Map(Array.from(screenDetailViews, view => [view.dataset.screenId, view]));
     const scenarioSequence = Array.from(screenByID.keys());
     const cardByID = new Map(Array.from(screenCards, card => [card.dataset.screenId, card]));
     let activeScreenID = scenarioSequence[0];
     let reviewSequence = scenarioSequence;
     let reviewFromOverview = false;
-    let reviewFilter = 'all';
+    let reviewContext = 'Screen';
     let activeFilter = 'all';
+    let activeDecisionFilter = 'any';
+    let searchQuery = '';
+    let overviewLayout = 'list';
 
     // Sidebar
     try {
@@ -1410,39 +1845,107 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
     }
     updateFilterCounts();
 
-    function applyFilter(filter) {
-      activeFilter = filter;
-      filterChips.forEach(chip => {
-        const active = chip.dataset.filter === filter;
-        chip.classList.toggle('active', active);
-        chip.setAttribute('aria-pressed', String(active));
+    function matchesOverview(screenID, status) {
+      if (activeFilter !== 'all' && status !== activeFilter) return false;
+      const decided = Boolean(screenDecision(screenID));
+      if (activeDecisionFilter === 'open' && decided) return false;
+      if (activeDecisionFilter === 'decided' && !decided) return false;
+      return !searchQuery || (searchTextByID.get(screenID) || '').includes(searchQuery);
+    }
+
+    function setPressed(buttons, isActive) {
+      buttons.forEach(button => {
+        const active = isActive(button);
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', String(active));
       });
+    }
+
+    function applyOverviewFilters() {
+      setPressed(filterChips, chip => chip.dataset.filter === activeFilter);
+      setPressed(decisionChips, chip => chip.dataset.decisionFilter === activeDecisionFilter);
       screenCards.forEach(card => {
-        card.hidden = filter !== 'all' && card.dataset.status !== filter;
+        card.hidden = !matchesOverview(card.dataset.screenId, card.dataset.status);
       });
       document.querySelectorAll('.screen-group').forEach(group => {
         group.hidden = !group.querySelector('.screen-card:not([hidden])');
       });
+      triageRows.forEach(row => {
+        row.closest('li').hidden = !matchesOverview(row.dataset.triageScreen, row.dataset.rowStatus);
+      });
+      document.querySelectorAll('[data-triage-group]').forEach(group => {
+        const visible = group.querySelectorAll('li:not([hidden])').length;
+        group.hidden = visible === 0;
+        group.querySelector('[data-triage-count]').textContent = visible;
+      });
       const empty = document.getElementById('filter-empty');
-      if (empty) empty.hidden = Array.from(screenCards).some(card => !card.hidden);
+      if (empty) empty.hidden = visibleOverviewIDs().length > 0;
+    }
+
+    function applyFilter(filter) {
+      activeFilter = filter;
+      applyOverviewFilters();
+    }
+
+    function overviewFiltered() {
+      return activeFilter !== 'all' || activeDecisionFilter !== 'any' || searchQuery !== '';
+    }
+
+    function visibleOverviewIDs() {
+      return overviewLayout === 'gallery'
+        ? Array.from(screenCards).filter(card => !card.hidden).map(card => card.dataset.screenId)
+        : Array.from(triageRows).filter(row => !row.closest('li').hidden).map(row => row.dataset.triageScreen);
+    }
+
+    function overviewItem(screenID) {
+      return overviewLayout === 'gallery' ? cardByID.get(screenID) : triageRowByID.get(screenID);
     }
 
     filterChips.forEach(chip => {
       chip.addEventListener('click', () => applyFilter(chip.dataset.filter));
     });
+    decisionChips.forEach(chip => {
+      chip.addEventListener('click', () => {
+        activeDecisionFilter = chip.dataset.decisionFilter;
+        applyOverviewFilters();
+      });
+    });
+    searchInput?.addEventListener('input', () => {
+      searchQuery = searchInput.value.trim().toLowerCase();
+      applyOverviewFilters();
+    });
 
     document.getElementById('clear-filter')?.addEventListener('click', () => {
-      applyFilter('all');
+      activeFilter = 'all';
+      activeDecisionFilter = 'any';
+      searchQuery = '';
+      if (searchInput) searchInput.value = '';
+      applyOverviewFilters();
       filterChips[0].focus();
     });
 
+    // Overview layout: the severity list is the default, the gallery keeps the scenario order.
+    const layoutButtons = document.querySelectorAll('[data-layout]');
+    function setOverviewLayout(layout) {
+      overviewLayout = layout === 'gallery' ? 'gallery' : 'list';
+      setPressed(layoutButtons, button => button.dataset.layout === overviewLayout);
+      document.querySelectorAll('[data-overview-layout]').forEach(container => {
+        container.hidden = container.dataset.overviewLayout !== overviewLayout;
+      });
+      try { localStorage.setItem('webcap-overview-layout', overviewLayout); } catch {}
+      applyOverviewFilters();
+    }
+    layoutButtons.forEach(button => {
+      button.addEventListener('click', () => setOverviewLayout(button.dataset.layout));
+    });
+
     // A review keeps its entry sequence until the next entry from Overview, Screens, or Stories.
-    function startReview(screenID, fromOverview = false) {
+    function startReview(screenID, fromOverview = false, sequence) {
       reviewFromOverview = fromOverview;
-      reviewFilter = fromOverview ? activeFilter : 'all';
-      reviewSequence = fromOverview
-        ? Array.from(screenCards).filter(card => !card.hidden).map(card => card.dataset.screenId)
-        : scenarioSequence;
+      reviewSequence = sequence || (fromOverview ? visibleOverviewIDs() : scenarioSequence);
+      if (!reviewSequence.includes(screenID)) reviewSequence = scenarioSequence;
+      reviewContext = fromOverview && !sequence && overviewFiltered() ? 'Filtered' : 'Screen';
+      renderQueue(fromOverview && !sequence ? (overviewLayout === 'gallery' ? 'Gallery order' : 'Severity order') : sequence ? 'Severity order' : 'All captures');
       switchView('screens');
       if (screenByID.has(screenID)) {
         selectScreen(screenID).querySelector('.compare-title').focus();
@@ -1452,16 +1955,56 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
     function openView(viewName) {
       if (viewName === 'screens') startReview(activeScreenID);
       else switchView(viewName);
+      if (viewName === 'signoff') renderSignoff();
     }
 
     screenCards.forEach(card => {
       card.addEventListener('click', () => startReview(card.dataset.screenId, true));
+    });
+    triageRows.forEach(row => {
+      row.addEventListener('click', () => startReview(row.dataset.triageScreen, true));
+    });
+
+    function markQueueCurrent(screenID) {
+      document.querySelectorAll('[data-queue-screen]').forEach(button => {
+        if (button.dataset.queueScreen === screenID) {
+          button.setAttribute('aria-current', 'true');
+          button.scrollIntoView({block: 'nearest'});
+        } else {
+          button.removeAttribute('aria-current');
+        }
+      });
+    }
+
+    function renderQueue(title) {
+      if (!queueList) return;
+      queueList.replaceChildren(...reviewSequence.map(id => queueItems.get(id)).filter(Boolean));
+      document.querySelector('[data-queue-title]').textContent = title;
+      const note = document.querySelector('[data-queue-note]');
+      const partial = reviewSequence.length < scenarioSequence.length;
+      note.hidden = !partial;
+      if (partial) {
+        const showAll = document.createElement('button');
+        showAll.type = 'button';
+        showAll.className = 'btn btn-ghost btn-sm';
+        showAll.textContent = 'Show all captures';
+        showAll.addEventListener('click', () => startReview(activeScreenID));
+        note.replaceChildren(reviewSequence.length + ' of ' + scenarioSequence.length + ' captures. ', showAll);
+      }
+    }
+
+    document.querySelectorAll('[data-queue-screen]').forEach(button => {
+      button.addEventListener('click', () => {
+        if (button.dataset.queueScreen !== activeScreenID) selectScreen(button.dataset.queueScreen);
+      });
     });
 
     function selectScreen(screenID) {
       activeScreenID = screenID;
       screenDetailViews.forEach(view => { view.hidden = view.dataset.screenId !== screenID; });
       screenCards.forEach(card => card.classList.toggle('active', card.dataset.screenId === screenID));
+      triageRows.forEach(row => row.classList.toggle('active', row.dataset.triageScreen === screenID));
+      markQueueCurrent(screenID);
       const view = screenByID.get(screenID);
       updateReviewPosition(view);
       return view;
@@ -1470,10 +2013,7 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
     function updateReviewPosition(container) {
       const position = reviewSequence.indexOf(activeScreenID);
       const info = container.querySelector('[data-review-position]');
-      const filter = Array.from(filterChips).find(chip => chip.dataset.filter === reviewFilter);
-      const label = filter?.firstChild.textContent.trim();
-      const context = reviewFilter === 'all' ? 'Screen' : label;
-      info.textContent = context + ' · ' + (position + 1) + ' of ' + reviewSequence.length;
+      info.textContent = reviewContext + ' · ' + (position + 1) + ' of ' + reviewSequence.length;
       container.querySelector('[data-review-step="-1"]').disabled = position <= 0;
       container.querySelector('[data-review-step="1"]').disabled = position >= reviewSequence.length - 1;
     }
@@ -1891,6 +2431,7 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
         image.src = view.dataset[kind];
       });
       updateViewerMode(previousFocus);
+      renderLightboxDecision();
     }
 
     function renderViewerGuidance(view) {
@@ -1901,7 +2442,7 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
         ? 'Inspection guidance' : 'Capture tiles';
       guidanceBody.replaceChildren(...panels.map(panel => {
         const copy = panel.cloneNode(true);
-        copy.querySelectorAll('.evidence-checkbox').forEach(checkbox => checkbox.remove());
+        copy.querySelectorAll('.evidence-check').forEach(checkbox => checkbox.remove());
         copy.querySelectorAll('a').forEach(link => { link.target = '_blank'; });
         return copy;
       }));
@@ -1951,7 +2492,7 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
       lightbox.close();
       if (reviewFromOverview && !toScreen) {
         switchView('overview');
-        cardByID.get(activeScreenID)?.focus();
+        overviewItem(activeScreenID)?.focus();
       } else {
         switchView('screens');
         const view = screenByID.get(activeScreenID);
@@ -1967,6 +2508,539 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
       if (activeDisclosure) closeViewerDisclosure();
       else closeLightbox();
     });
+
+    // Review decisions are kept per report run in this browser and exported as review.json.
+    const overviewView = document.getElementById('view-overview');
+    const reviewKey = overviewView.dataset.reviewKey;
+    const saveStatus = document.getElementById('save-status');
+    const decisionLabels = {approve: 'Approved', flag: 'Flagged', rebaseline: 'Rebaseline'};
+    const decisionDetails = {
+      approve: 'Approved. The reference stays as it is.',
+      flag: 'Flagged as a bug. This blocks sign-off.',
+      rebaseline: 'Rebaseline. The current capture becomes the reference.'
+    };
+    const storyLabels = {signed_off: 'Signed off', rejected: 'Rejected', stale: 'Needs re-check'};
+    let storageAvailable = true;
+
+    function emptyReviewState() {
+      return {screens: {}, stories: {}, checks: {}};
+    }
+
+    function loadReviewState() {
+      let raw = null;
+      try {
+        raw = localStorage.getItem(reviewKey);
+      } catch {
+        storageAvailable = false;
+      }
+      try {
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (parsed && typeof parsed === 'object') {
+          return {screens: parsed.screens || {}, stories: parsed.stories || {}, checks: parsed.checks || {}};
+        }
+      } catch {
+        // A damaged entry starts a fresh review rather than breaking the report.
+      }
+      return emptyReviewState();
+    }
+
+    let reviewState = loadReviewState();
+
+    function showSaveStatus(message) {
+      saveStatus.dataset.state = storageAvailable ? 'saved' : 'error';
+      saveStatus.textContent = storageAvailable ? message : 'Not saved: browser storage is unavailable. Export to keep decisions.';
+    }
+
+    function saveReviewState() {
+      try {
+        localStorage.setItem(reviewKey, JSON.stringify(reviewState));
+        storageAvailable = true;
+      } catch {
+        storageAvailable = false;
+      }
+      showSaveStatus('Saved in this browser');
+    }
+
+    function screenDecision(screenID) {
+      return reviewState.screens[screenID]?.decision || '';
+    }
+
+    function updateScreenRecord(screenID, change) {
+      const record = Object.assign({}, reviewState.screens[screenID], change);
+      if (!record.decision) delete record.decision;
+      if (!record.decision) delete record.decided_at;
+      if (!record.note) delete record.note;
+      if (Object.keys(record).length) reviewState.screens[screenID] = record;
+      else delete reviewState.screens[screenID];
+      saveReviewState();
+    }
+
+    // Rebaseline promotes the current capture, so it is only possible when one exists.
+    function canDecide(screenID, decision) {
+      const view = screenByID.get(screenID);
+      return Boolean(view) && (decision !== 'rebaseline' || Boolean(view.dataset.current));
+    }
+
+    // An approved Error-level capture still blocks sign-off until a note explains it.
+    function needsApprovalNote(screenID) {
+      const record = reviewState.screens[screenID] || {};
+      return record.decision === 'approve' && screenByID.get(screenID)?.dataset.status === 'error' && !record.note;
+    }
+
+    function setScreenDecision(screenID, decision) {
+      if (!canDecide(screenID, decision)) return;
+      const next = screenDecision(screenID) === decision ? '' : decision;
+      updateScreenRecord(screenID, {decision: next, decided_at: next ? new Date().toISOString() : ''});
+      renderReview();
+    }
+
+    document.querySelectorAll('[data-decision-bar]').forEach(bar => {
+      const screenID = bar.dataset.decisionBar;
+      bar.querySelectorAll('[data-decision]').forEach(button => {
+        button.addEventListener('click', () => setScreenDecision(screenID, button.dataset.decision));
+      });
+      const note = bar.querySelector('[data-decision-note]');
+      note.value = reviewState.screens[screenID]?.note || '';
+      note.addEventListener('input', () => {
+        updateScreenRecord(screenID, {note: note.value.trim() ? note.value : ''});
+        renderReview();
+      });
+      note.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          note.blur();
+        }
+      });
+    });
+
+    const checkInputs = Array.from(document.querySelectorAll('[data-check-key]'));
+    checkInputs.forEach(input => {
+      input.checked = reviewState.checks[input.dataset.checkKey] === true;
+      input.addEventListener('change', () => {
+        if (input.checked) reviewState.checks[input.dataset.checkKey] = true;
+        else delete reviewState.checks[input.dataset.checkKey];
+        saveReviewState();
+        renderReview();
+      });
+    });
+
+    // Keys look like screen:<id>:expected:<n> or story:<id>:criteria:<n>; the id may contain colons.
+    function checksFor(scope, id) {
+      const groups = {};
+      const prefix = scope + ':' + id + ':';
+      checkInputs.forEach(input => {
+        const key = input.dataset.checkKey;
+        if (!key.startsWith(prefix)) return;
+        const [group, index] = key.slice(prefix.length).split(':');
+        if (index === undefined) return;
+        (groups[group] ||= [])[Number(index)] = input.checked;
+      });
+      return groups;
+    }
+
+    const storySections = Array.from(document.querySelectorAll('[data-story-signoff]'));
+
+    function storyReview(section) {
+      const storyID = section.dataset.storySignoff;
+      const screens = section.dataset.storyScreens.split(' ').filter(id => screenByID.has(id));
+      const flagged = screens.filter(id => screenDecision(id) === 'flag');
+      const open = screens.filter(id => !screenDecision(id));
+      const criteria = checksFor('story', storyID).criteria || [];
+      const unchecked = criteria.filter(checked => !checked).length;
+      const canSignOff = flagged.length === 0 && open.length === 0 && unchecked === 0;
+      const saved = reviewState.stories[storyID]?.signoff || '';
+      const state = saved === 'signed_off' && !canSignOff ? 'stale' : saved;
+      const title = section.closest('[data-story-detail]').querySelector('.story-detail-title').textContent.trim();
+      return {storyID, title, section, screens, flagged, open, criteria, unchecked, canSignOff, state};
+    }
+
+    function storyReasons(story) {
+      const reasons = [];
+      if (story.flagged.length) reasons.push(story.flagged.length + ' linked ' + (story.flagged.length === 1 ? 'screen is' : 'screens are') + ' flagged');
+      if (story.open.length) reasons.push(story.open.length + ' linked ' + (story.open.length === 1 ? 'screen needs' : 'screens need') + ' a decision');
+      if (story.unchecked) reasons.push(story.unchecked + ' of ' + story.criteria.length + ' criteria unchecked');
+      return reasons;
+    }
+
+    storySections.forEach(section => {
+      section.querySelectorAll('[data-story-decision]').forEach(button => {
+        button.addEventListener('click', () => {
+          const storyID = section.dataset.storySignoff;
+          const current = reviewState.stories[storyID]?.signoff;
+          const next = current === button.dataset.storyDecision ? '' : button.dataset.storyDecision;
+          if (next) reviewState.stories[storyID] = {signoff: next, decided_at: new Date().toISOString()};
+          else delete reviewState.stories[storyID];
+          saveReviewState();
+          renderReview();
+        });
+      });
+    });
+
+    function reviewSummary() {
+      const counts = {approve: 0, flag: 0, rebaseline: 0};
+      scenarioSequence.forEach(id => {
+        const decision = screenDecision(id);
+        if (decision) counts[decision]++;
+      });
+      const decided = counts.approve + counts.flag + counts.rebaseline;
+      const stories = storySections.map(storyReview);
+      const signedStories = stories.filter(story => story.state === 'signed_off').length;
+      const blockers = [];
+      scenarioSequence.forEach(id => {
+        if (screenDecision(id) !== 'flag') return;
+        const view = screenByID.get(id);
+        blockers.push({kind: 'Flagged screen', title: view.dataset.label, note: reviewState.screens[id].note || view.dataset.statusLabel, screenID: id});
+      });
+      scenarioSequence.filter(needsApprovalNote).forEach(id => {
+        const view = screenByID.get(id);
+        blockers.push({kind: 'Approval needs a note', title: view.dataset.label,
+          note: view.dataset.statusLabel + '. Add a note explaining why this capture is acceptable.', screenID: id});
+      });
+      stories.forEach(story => {
+        const title = story.storyID + ' · ' + story.title;
+        if (story.state === 'rejected') blockers.push({kind: 'Rejected story', title, note: 'Rejected during review.', storyID: story.storyID});
+        if (story.state === 'stale') blockers.push({kind: 'Story needs re-check', title, note: storyReasons(story).join(' · '), storyID: story.storyID});
+      });
+      const complete = decided === scenarioSequence.length && signedStories === stories.length;
+      const result = blockers.length ? 'blocked' : complete ? 'ready' : 'in_progress';
+      return {counts, decided, total: scenarioSequence.length, stories, signedStories, blockers, result};
+    }
+
+    function firstOpenTriageScreen() {
+      const order = Array.from(triageRows, row => row.dataset.triageScreen);
+      return order.find(id => !screenDecision(id)) || order[0];
+    }
+
+    function renderReview() {
+      document.querySelectorAll('[data-decision-mark]').forEach(mark => {
+        const decision = screenDecision(mark.dataset.decisionMark);
+        mark.dataset.decisionState = decision;
+        mark.textContent = decision ? decisionLabels[decision] : mark.classList.contains('triage-decision') ? 'Open' : '';
+      });
+      document.querySelectorAll('[data-decision-bar]').forEach(bar => {
+        const record = reviewState.screens[bar.dataset.decisionBar] || {};
+        bar.querySelectorAll('[data-decision]').forEach(button => {
+          button.setAttribute('aria-pressed', String(button.dataset.decision === record.decision));
+        });
+        const note = bar.querySelector('[data-decision-note]');
+        if (document.activeElement !== note) note.value = record.note || '';
+        bar.querySelector('[data-decision-status]').textContent = needsApprovalNote(bar.dataset.decisionBar)
+          ? 'Approved, but this Error-level capture needs a note before sign-off.'
+          : record.decision ? decisionDetails[record.decision] : 'No decision yet';
+      });
+      renderLightboxDecision();
+
+      const summary = reviewSummary();
+      summary.stories.forEach(story => {
+        const status = story.section.querySelector('[data-story-signoff-status]');
+        const reasons = storyReasons(story);
+        status.textContent = story.state === 'signed_off' ? 'Signed off.'
+          : story.state === 'rejected' ? 'Rejected. This blocks sign-off.'
+          : story.state === 'stale' ? 'Signed off earlier, but ' + reasons.join(', ') + '.'
+          : reasons.length ? 'Before sign-off: ' + reasons.join(', ') + '.' : 'Ready to sign off.';
+        story.section.querySelectorAll('[data-story-decision]').forEach(button => {
+          const value = button.dataset.storyDecision;
+          const saved = reviewState.stories[story.storyID]?.signoff || '';
+          button.setAttribute('aria-pressed', String(saved === value));
+          if (value === 'signed_off') button.disabled = !story.canSignOff && saved !== 'signed_off';
+        });
+        const mark = document.querySelector('[data-story-mark="' + CSS.escape(story.storyID) + '"]');
+        if (mark) mark.textContent = storyLabels[story.state] || '';
+      });
+
+      const decidedCount = document.querySelector('[data-count-decided]');
+      if (decidedCount) decidedCount.textContent = summary.decided;
+      const openCount = document.querySelector('[data-count-open]');
+      if (openCount) openCount.textContent = summary.total - summary.decided;
+      const progress = document.querySelector('[data-decision-progress]');
+      if (progress) progress.textContent = summary.decided + ' / ' + summary.total;
+      const bar = document.querySelector('[data-decision-progress-bar]');
+      if (bar) bar.style.width = (summary.total ? summary.decided / summary.total * 100 : 0) + '%';
+
+      const banner = document.querySelector('[data-signoff-banner]');
+      if (banner) {
+        const openScreens = summary.total - summary.decided;
+        const openStories = summary.stories.length - summary.signedStories;
+        let title, detail, action, symbol;
+        if (summary.result === 'blocked') {
+          title = 'Sign-off blocked.';
+          detail = summary.blockers.length + (summary.blockers.length === 1 ? ' item blocks' : ' items block') + ' sign-off. Export the review either way so the bugs are recorded.';
+          action = 'Review blockers';
+          symbol = '■';
+        } else if (summary.result === 'ready') {
+          title = 'Ready to sign off.';
+          detail = 'Every screen has a decision' + (summary.stories.length ? ' and every story is signed off.' : '.');
+          action = 'Export review';
+          symbol = '✓';
+        } else {
+          title = summary.decided ? 'Not ready to sign off.' : 'Review not started.';
+          const parts = [];
+          if (openScreens) parts.push(openScreens + (openScreens === 1 ? ' screen needs' : ' screens need') + ' a decision');
+          if (openStories) parts.push(openStories + (openStories === 1 ? ' story needs' : ' stories need') + ' sign-off');
+          detail = parts.join(' and ') + (openScreens ? '. The review starts with the most severe.' : '.');
+          action = openScreens ? (summary.decided ? 'Continue review' : 'Start review') : 'Open stories';
+          symbol = '●';
+        }
+        banner.dataset.state = summary.result === 'in_progress' ? 'open' : summary.result;
+        banner.querySelector('[data-banner-symbol]').textContent = symbol;
+        banner.querySelector('[data-banner-title]').textContent = title;
+        banner.querySelector('[data-banner-detail]').textContent = summary.total ? detail : 'No captures to review.';
+        const button = banner.querySelector('[data-banner-action]');
+        button.textContent = action;
+        button.hidden = summary.total === 0;
+      }
+      if (activeDecisionFilter !== 'any') applyOverviewFilters();
+      renderSignoff(summary);
+    }
+
+    document.querySelector('[data-banner-action]')?.addEventListener('click', () => {
+      const summary = reviewSummary();
+      if (summary.result !== 'in_progress') {
+        openView('signoff');
+        document.querySelector('[data-signoff-title]').focus();
+      } else if (summary.decided < summary.total) {
+        startReview(firstOpenTriageScreen(), true, Array.from(triageRows, row => row.dataset.triageScreen));
+      } else {
+        openView('stories');
+      }
+    });
+    document.querySelectorAll('[data-open-signoff]').forEach(button => {
+      button.addEventListener('click', () => {
+        openView('signoff');
+        document.querySelector('[data-signoff-title]').focus();
+      });
+    });
+
+    function signoffItem(blocker) {
+      const item = document.createElement('li');
+      const kind = document.createElement('span');
+      kind.className = 'pill pill-error';
+      kind.textContent = blocker.kind;
+      const main = document.createElement('div');
+      main.className = 'signoff-list-main';
+      const title = document.createElement('div');
+      title.className = 'signoff-list-title';
+      title.textContent = blocker.title;
+      const note = document.createElement('div');
+      note.className = 'signoff-list-note';
+      note.textContent = blocker.note;
+      main.append(title, note);
+      const reopen = document.createElement('button');
+      reopen.type = 'button';
+      reopen.className = 'btn btn-secondary btn-sm';
+      reopen.textContent = 'Reopen';
+      reopen.addEventListener('click', () => {
+        if (blocker.screenID) {
+          startReview(blocker.screenID);
+        } else {
+          switchView('stories');
+          selectStory(blocker.storyID);
+          storyPanels.get(blocker.storyID).querySelector('.story-detail-title').focus();
+        }
+      });
+      item.append(kind, main, reopen);
+      return item;
+    }
+
+    let exportFormat = 'json';
+
+    function renderSignoff(summary = reviewSummary()) {
+      const title = document.querySelector('[data-signoff-title]');
+      if (!title) return;
+      const allDecided = summary.decided === summary.total;
+      document.querySelector('[data-signoff-progress]').textContent = summary.decided + ' / ' + summary.total + ' screens decided';
+      title.textContent = summary.result === 'ready' ? 'Ready to sign off'
+        : summary.result === 'blocked' ? (allDecided ? 'Review complete, sign-off blocked' : 'Sign-off blocked')
+        : 'Review in progress';
+      document.querySelector('[data-signoff-lede]').textContent = summary.result === 'ready'
+        ? 'Every screen has a decision and nothing blocks this run. Export the review to record it.'
+        : summary.result === 'blocked'
+          ? 'Flagged screens and rejected stories stop this run from passing. Export the review either way, so the bugs and rebaselines are recorded.'
+          : (summary.total - summary.decided) + ' screens still need a decision. You can export a partial review at any time.';
+      Object.entries(summary.counts).forEach(([key, value]) => {
+        document.querySelector('[data-stat="' + key + '"]').textContent = value;
+      });
+      const stories = document.querySelector('[data-stat="stories"]');
+      if (stories) stories.textContent = summary.signedStories;
+      document.querySelector('[data-stat-card="flag"]').dataset.active = String(summary.counts.flag > 0);
+
+      const blockers = document.querySelector('[data-signoff-blockers]');
+      if (summary.blockers.length) {
+        blockers.replaceChildren(...summary.blockers.map(signoffItem));
+      } else {
+        const empty = document.createElement('li');
+        empty.className = 'signoff-empty';
+        empty.textContent = 'Nothing blocks sign-off.';
+        blockers.replaceChildren(empty);
+      }
+      const rebaseline = document.querySelector('[data-signoff-rebaseline]');
+      rebaseline.replaceChildren(...scenarioSequence.filter(id => screenDecision(id) === 'rebaseline').map(id => {
+        const view = screenByID.get(id);
+        const chip = document.createElement('span');
+        chip.className = 'signoff-chip mono';
+        chip.textContent = [id, view.dataset.viewport, view.dataset.changed || view.dataset.coverage].filter(Boolean).join(' · ');
+        return chip;
+      }));
+      const rebaselineSection = rebaseline.closest('.signoff-section');
+      rebaselineSection.hidden = summary.counts.rebaseline === 0;
+      document.querySelector('[data-export-preview]').textContent = exportText(summary);
+    }
+
+    function buildReviewExport(summary = reviewSummary()) {
+      const screens = {};
+      scenarioSequence.forEach(id => {
+        const view = screenByID.get(id);
+        const record = reviewState.screens[id] || {};
+        const checks = checksFor('screen', id);
+        const entry = {
+          label: view.dataset.label,
+          status: view.dataset.statusLabel,
+          comparison: view.dataset.coverage,
+          decision: record.decision || null
+        };
+        if (view.dataset.changed) entry.changed_percent = view.dataset.changed;
+        if (view.dataset.viewport) entry.viewport = view.dataset.viewport;
+        if (record.note) entry.note = record.note;
+        if (record.decided_at) entry.decided_at = record.decided_at;
+        if (checks.expected) entry.expected_elements = checks.expected;
+        if (checks.evidence) entry.evidence = checks.evidence;
+        screens[id] = entry;
+      });
+      const stories = {};
+      summary.stories.forEach(story => {
+        stories[story.storyID] = {title: story.title, signoff: story.state || null, criteria: story.criteria};
+      });
+      return {
+        version: 1,
+        scenario: overviewView.dataset.scenarioId,
+        report: 'report.json',
+        generated_at: overviewView.dataset.generated,
+        exported_at: new Date().toISOString(),
+        result: summary.result,
+        decided: summary.decided,
+        total: summary.total,
+        screens,
+        stories
+      };
+    }
+
+    // The report template is a Go raw string, so Markdown code spans are built without literal backticks.
+    const backtick = String.fromCharCode(96);
+    function code(value) {
+      return backtick + String(value).split(backtick).join("'") + backtick;
+    }
+
+    function markdownCell(value) {
+      return String(value || '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+    }
+
+    function exportText(summary = reviewSummary()) {
+      const review = buildReviewExport(summary);
+      if (exportFormat === 'json') return JSON.stringify(review, null, 2);
+      const resultLabel = {blocked: 'Blocked', ready: 'Ready to sign off', in_progress: 'In progress'}[review.result];
+      const lines = [
+        '# QA review · ' + document.querySelector('.summary-header h1').textContent.trim(),
+        '',
+        '**' + resultLabel + '** · ' + review.decided + ' / ' + review.total + ' screens decided · approved ' + summary.counts.approve +
+          ' · flagged ' + summary.counts.flag + ' · rebaseline ' + summary.counts.rebaseline,
+        ''
+      ];
+      if (summary.blockers.length) {
+        lines.push('## Blocking sign-off', '');
+        summary.blockers.forEach(blocker => lines.push('- **' + blocker.kind + '** · ' + markdownCell(blocker.title) + ' — ' + markdownCell(blocker.note)));
+        lines.push('');
+      }
+      lines.push('## Screens', '', '| Screen | Status | Change | Decision | Note |', '| --- | --- | --- | --- | --- |');
+      Object.entries(review.screens).forEach(([id, screen]) => {
+        lines.push('| ' + [markdownCell(screen.label) + ' ' + code(id), markdownCell(screen.status),
+          markdownCell(screen.changed_percent || screen.comparison), screen.decision ? decisionLabels[screen.decision] : 'Open',
+          markdownCell(screen.note)].join(' | ') + ' |');
+      });
+      if (summary.stories.length) {
+        lines.push('', '## Stories', '');
+        summary.stories.forEach(story => {
+          const done = story.criteria.filter(Boolean).length;
+          lines.push('- ' + code(story.storyID) + ' ' + markdownCell(story.title) + ' · ' + (storyLabels[story.state] || 'Open') +
+            (story.criteria.length ? ' · ' + done + ' / ' + story.criteria.length + ' criteria checked' : ''));
+        });
+      }
+      return lines.join('\n') + '\n';
+    }
+
+    const exportButtons = document.querySelectorAll('[data-export-format]');
+    const downloadButton = document.querySelector('[data-export-download]');
+    exportButtons.forEach(button => {
+      button.addEventListener('click', () => {
+        exportFormat = button.dataset.exportFormat;
+        setPressed(exportButtons, other => other === button);
+        downloadButton.textContent = exportFormat === 'json' ? 'Download review.json' : 'Download review.md';
+        renderSignoff();
+      });
+    });
+    downloadButton?.addEventListener('click', () => {
+      const text = exportText();
+      const blob = new Blob([text], {type: exportFormat === 'json' ? 'application/json' : 'text/markdown'});
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = exportFormat === 'json' ? 'review.json' : 'review.md';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    });
+    const copyButton = document.querySelector('[data-export-copy]');
+    copyButton?.addEventListener('click', async () => {
+      const text = exportText();
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        const preview = document.querySelector('[data-export-preview]');
+        const range = document.createRange();
+        range.selectNodeContents(preview);
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        copied = document.execCommand?.('copy') || false;
+      }
+      copyButton.textContent = copied ? 'Copied' : 'Select the preview to copy';
+      setTimeout(() => { copyButton.textContent = 'Copy'; }, 1800);
+    });
+    document.querySelector('[data-review-reset]')?.addEventListener('click', () => {
+      if (!confirm('Clear every decision, note and check for this report? This cannot be undone.')) return;
+      reviewState = emptyReviewState();
+      checkInputs.forEach(input => { input.checked = false; });
+      document.querySelectorAll('[data-decision-note]').forEach(note => { note.value = ''; });
+      saveReviewState();
+      renderReview();
+    });
+
+    const lightboxDecisionButtons = lightbox.querySelectorAll('[data-lb-decision]');
+    lightboxDecisionButtons.forEach(button => {
+      button.addEventListener('click', () => setScreenDecision(activeScreenID, button.dataset.lbDecision));
+    });
+
+    function renderLightboxDecision() {
+      const record = reviewState.screens[activeScreenID] || {};
+      lightboxDecisionButtons.forEach(button => {
+        const decision = button.dataset.lbDecision;
+        button.setAttribute('aria-pressed', String(record.decision === decision));
+        button.disabled = !canDecide(activeScreenID, decision);
+      });
+      lightbox.querySelector('[data-lb-decision-status]').textContent = needsApprovalNote(activeScreenID)
+        ? 'Approved. Add a note in Screens before sign-off.'
+        : record.decision ? decisionLabels[record.decision] : 'No decision yet';
+    }
+
+    function focusActiveNote() {
+      screenByID.get(activeScreenID)?.querySelector('[data-decision-note]')?.focus();
+    }
+
+    function setActiveCompareMode(mode) {
+      const view = screenByID.get(activeScreenID);
+      view?.querySelector('.compare-mode-btn[data-mode="' + mode + '"]:enabled')?.click();
+    }
 
     // Keyboard hints
     function toggleKbdHints(button) {
@@ -1996,22 +3070,67 @@ var workflowReportTemplate = template.Must(template.New("workflow-report").Funcs
             e.preventDefault();
             first.focus();
           }
-        } else if (!inDisclosure) {
-          const mode = {c:'current', r:'reference', s:'side-by-side', d:'diff'}[e.key.toLowerCase()];
+        } else if (!inDisclosure && !e.shiftKey) {
+          const key = e.key.toLowerCase();
+          const mode = {c:'current', r:'reference', s:'side-by-side', d:'diff'}[key];
+          const decision = {a: 'approve', f: 'flag', b: 'rebaseline'}[key];
           if (mode) lightbox.querySelector('[data-lb-mode="' + mode + '"]:enabled')?.click();
+          else if (decision) {
+            e.preventDefault();
+            setScreenDecision(activeScreenID, decision);
+          }
         }
         return;
       }
 
+      // Digits and "/" are matched on the character typed, so layouts that need Shift for them still work.
       if (e.key === '1') openView('overview');
       if (e.key === '2') openView('screens');
       if (e.key === '3') openView('stories');
-      if (step && document.getElementById('view-screens').classList.contains('active')) {
+      if (e.key === '4') openView('signoff');
+      if (e.key === '/' && searchInput) {
+        e.preventDefault();
+        switchView('overview');
+        searchInput.focus();
+        return;
+      }
+      const inScreens = document.getElementById('view-screens').classList.contains('active');
+      if (!inScreens || !screenByID.has(activeScreenID)) return;
+      if (step) {
         e.preventDefault();
         stepReview(step);
+        return;
+      }
+      if (e.shiftKey) return;
+      const key = e.key.toLowerCase();
+      const decision = {a: 'approve', f: 'flag', b: 'rebaseline'}[key];
+      if (decision) {
+        e.preventDefault();
+        setScreenDecision(activeScreenID, decision);
+      } else if (key === 'n') {
+        e.preventDefault();
+        focusActiveNote();
+      } else if (key === 's') {
+        setActiveCompareMode('side-by-side');
+      } else if (key === 'd') {
+        setActiveCompareMode('diff-only');
+      } else if (key === 'w') {
+        setActiveCompareMode('swipe');
+      } else if (key === 'c' || key === 'r') {
+        const view = screenByID.get(activeScreenID);
+        if (view.dataset[key === 'c' ? 'current' : 'reference']) openLightbox(key === 'c' ? 'current' : 'reference');
       }
     });
 
+    try {
+      setOverviewLayout(localStorage.getItem('webcap-overview-layout') || 'list');
+    } catch {
+      setOverviewLayout('list');
+    }
+    showSaveStatus(Object.keys(reviewState.screens).length ? 'Saved in this browser' : 'Decisions save in this browser');
+    renderReview();
+    renderQueue('All captures');
+    markQueueCurrent(activeScreenID);
     initStoryCompare(storyPanels.keys().next().value);
   </script>
 </body>
@@ -2322,8 +3441,6 @@ type workflowReportTemplateView struct {
 	GeneratedAt         string
 	ScreenCount         int
 	StoryCount          int
-	ReviewCount         int
-	AttentionCount      int
 	MissingCurrent      int
 	MissingReference    int
 	ReportStatus        WorkflowReviewStatus
@@ -2331,6 +3448,15 @@ type workflowReportTemplateView struct {
 	Entries             []workflowReportTemplateEntry
 	ScreenGroups        []workflowReportScreenGroup
 	Stories             []WorkflowStoryReport
+	ScenarioID          string
+	GeneratedISO        string
+	ReviewKey           string
+	StatusCounts        workflowReportStatusCounts
+	TriageGroups        []workflowReportTriageGroup
+	Viewports           []string
+	ReferenceSources    []string
+	// UnspecifiedReferences counts compared captures whose reference has no reference_source.
+	UnspecifiedReferences int
 }
 
 type workflowReportScreenGroup struct {
@@ -2338,8 +3464,54 @@ type workflowReportScreenGroup struct {
 	Entries []workflowReportTemplateEntry
 }
 
+// workflowReportStatusCounts counts entries per review severity for the overview distribution.
+type workflowReportStatusCounts struct {
+	Error   int
+	Warning int
+	Info    int
+	Success int
+}
+
+// workflowReportTriageGroup holds entries of one severity, most severe group first.
+type workflowReportTriageGroup struct {
+	Level   string
+	Title   string
+	Entries []workflowReportTemplateEntry
+}
+
+var workflowReportTriageLevels = []struct{ level, title string }{
+	{workflowStatusError, "Errors"},
+	{workflowStatusWarning, "Warnings"},
+	{workflowStatusInfo, "Needs review"},
+	{workflowStatusSuccess, "Ready"},
+}
+
+func buildWorkflowTriageGroups(entries []workflowReportTemplateEntry) []workflowReportTriageGroup {
+	groups := make([]workflowReportTriageGroup, 0, len(workflowReportTriageLevels))
+	for _, level := range workflowReportTriageLevels {
+		group := workflowReportTriageGroup{Level: level.level, Title: level.title}
+		for _, entry := range entries {
+			if entry.Status.Level == level.level {
+				group.Entries = append(group.Entries, entry)
+			}
+		}
+		if len(group.Entries) > 0 {
+			groups = append(groups, group)
+		}
+	}
+	return groups
+}
+
+func appendUniqueString(values []string, value string) []string {
+	if value == "" || slices.Contains(values, value) {
+		return values
+	}
+	return append(values, value)
+}
+
 type workflowReportTemplateEntry struct {
 	WorkflowReportEntry
+	StateGroup             string
 	ViewportLabel          string
 	CurrentImageRelative   string
 	ReferenceImageRelative string
@@ -2358,6 +3530,35 @@ func (entry workflowReportTemplateEntry) ReferenceLabel() string {
 	return filepath.Base(entry.ReferenceImage) + " · Source unspecified"
 }
 
+// ChangedLabel formats the pixel change for compact tables, or returns an empty string without a completed comparison.
+func (entry workflowReportTemplateEntry) ChangedLabel() string {
+	if !completedWorkflowComparison(entry.DiffEntry) {
+		return ""
+	}
+	return fmt.Sprintf("%.2f%%", entry.DiffEntry.ChangedPercent)
+}
+
+// SemanticLabel summarizes the semantic verdict and severity, or returns an empty string when none ran.
+func (entry workflowReportTemplateEntry) SemanticLabel() string {
+	if entry.SemanticDiff == nil {
+		return ""
+	}
+	verdict := strings.ReplaceAll(string(entry.SemanticDiff.Verdict), "_", " ")
+	if entry.SemanticDiff.Severity == "" {
+		return verdict
+	}
+	return verdict + " · " + string(entry.SemanticDiff.Severity)
+}
+
+// StoryIDs lists the primary story identifiers for compact display.
+func (entry workflowReportTemplateEntry) StoryIDs() string {
+	ids := make([]string, 0, len(entry.PrimaryStories))
+	for _, story := range entry.PrimaryStories {
+		ids = append(ids, story.ID)
+	}
+	return strings.Join(ids, " ")
+}
+
 type workflowReportArtifactLink struct {
 	Label        string
 	RelativePath string
@@ -2370,7 +3571,11 @@ func stageWorkflowReportAssets(scenario WorkflowScenario, result *WorkflowReport
 		BaseURL:             scenario.Environment.BaseURL,
 		GeneratedAt:         result.CreatedAt.Format("Jan 2, 2006 at 3:04 PM"),
 		ScreenCount:         len(result.Entries),
+		ScenarioID:          scenario.ID,
+		GeneratedISO:        result.CreatedAt.UTC().Format(time.RFC3339),
 	}
+	// Decisions are stored per scenario run so a regenerated report starts a fresh review.
+	view.ReviewKey = "webcap-review:" + scenario.ID + ":" + view.GeneratedISO
 	reportDir := filepath.Dir(result.ReportPath)
 	view.Entries = make([]workflowReportTemplateEntry, 0, len(result.Entries))
 	screens := make(map[string]WorkflowScreen, len(scenario.Screens))
@@ -2410,12 +3615,17 @@ func stageWorkflowReportAssets(scenario WorkflowScenario, result *WorkflowReport
 		}
 		switch entry.Status.Level {
 		case workflowStatusInfo:
-			view.ReviewCount++
-		case workflowStatusWarning, workflowStatusError:
-			view.AttentionCount++
+			view.StatusCounts.Info++
+		case workflowStatusWarning:
+			view.StatusCounts.Warning++
+		case workflowStatusError:
+			view.StatusCounts.Error++
+		case workflowStatusSuccess:
+			view.StatusCounts.Success++
 		}
 		templateEntry := workflowReportTemplateEntry{
 			WorkflowReportEntry:    *entry,
+			StateGroup:             screen.StateGroup,
 			ViewportLabel:          workflowReportViewport(scenario.Defaults, screen, entry.CurrentCapture),
 			CurrentImageRelative:   currentRelative,
 			ReferenceImageRelative: referenceRelative,
@@ -2424,6 +3634,11 @@ func stageWorkflowReportAssets(scenario WorkflowScenario, result *WorkflowReport
 			TileArtifactLinks:      tileArtifactLinks,
 		}
 		view.Entries = append(view.Entries, templateEntry)
+		view.Viewports = appendUniqueString(view.Viewports, templateEntry.ViewportLabel)
+		view.ReferenceSources = appendUniqueString(view.ReferenceSources, entry.ReferenceSource)
+		if entry.ReferenceImage != "" && entry.ReferenceSource == "" {
+			view.UnspecifiedReferences++
+		}
 		lastGroup := len(view.ScreenGroups) - 1
 		if screen.StateGroup == "" {
 			if lastGroup < 0 || view.ScreenGroups[lastGroup].Label != "" {
@@ -2446,6 +3661,7 @@ func stageWorkflowReportAssets(scenario WorkflowScenario, result *WorkflowReport
 	view.StoryCount = len(view.Stories)
 	view.ReportStatus = result.Status
 	view.Coverage = result.ComparisonCoverage()
+	view.TriageGroups = buildWorkflowTriageGroups(view.Entries)
 	return view, nil
 }
 

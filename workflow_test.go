@@ -1770,3 +1770,85 @@ func writeWorkflowReferencePixel(t *testing.T, path string, pixel color.NRGBA) {
 		t.Fatal(err)
 	}
 }
+
+func TestGenerateWorkflowReportRendersReviewWorkflow(t *testing.T) {
+	root := t.TempDir()
+	scenario := WorkflowScenario{
+		ID:        "review-flow",
+		Label:     "Review flow",
+		SourceDir: root,
+		Stories: map[string]WorkflowStory{
+			"S1": {ID: "S1", Title: "Review a change", AcceptanceCriteria: []string{"Primary action is visible"}},
+		},
+		Environment: WorkflowEnvironment{BaseURL: "http://localhost:8383"},
+		Artifacts:   WorkflowArtifactLayout{Root: root},
+	}
+	screens := []struct {
+		id               string
+		reference, after color.NRGBA
+		currentOnly      bool
+	}{
+		{id: "same", reference: color.NRGBA{R: 10, A: 255}, after: color.NRGBA{R: 10, A: 255}},
+		{id: "fresh", after: color.NRGBA{G: 10, A: 255}, currentOnly: true},
+		{id: "changed", reference: color.NRGBA{B: 10, A: 255}, after: color.NRGBA{B: 250, A: 255}},
+	}
+	for _, item := range screens {
+		screen := WorkflowScreen{ID: item.id, Label: item.id, Route: "/" + item.id, PrimaryStories: []string{"S1"},
+			ExpectedElements: []string{"Primary action"}}
+		if err := writeTestPNG(filepath.Join(root, "current", item.id+".png"), []color.NRGBA{item.after}); err != nil {
+			t.Fatal(err)
+		}
+		if !item.currentOnly {
+			screen.ReferenceImage = filepath.Join(root, "refs", item.id+".png")
+			if err := writeTestPNG(screen.ReferenceImage, []color.NRGBA{item.reference}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		scenario.Screens = append(scenario.Screens, screen)
+	}
+	service := NewService(nil)
+	service.now = func() time.Time { return time.Date(2026, time.December, 2, 14, 32, 0, 0, time.UTC) }
+	result, err := service.GenerateWorkflowReport(context.Background(), WorkflowReportRequest{Scenario: scenario})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := os.ReadFile(result.ReportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markup := string(payload)
+	for _, expected := range []string{
+		`data-review-key="webcap-review:review-flow:2026-12-02T14:32:00Z"`,
+		`id="view-signoff" class="view-content"`,
+		`data-nav="signoff"`,
+		`data-decision-bar="changed"`,
+		`data-decision="approve"`, `data-decision="flag"`, `data-decision="rebaseline"`,
+		`data-check-key="screen:changed:expected:0"`,
+		`data-check-key="story:S1:criteria:0"`,
+		`data-story-signoff="S1" data-story-screens="same fresh changed"`,
+		`data-queue-screen="fresh"`,
+		`data-mode="swipe"`,
+		"Download review.json",
+		"Comparison</span> Changed 1 · Unchanged 1 · Current only 1 · Comparison unavailable 0",
+	} {
+		if !strings.Contains(markup, expected) {
+			t.Errorf("report HTML lacks %q", expected)
+		}
+	}
+	// Triage lists the most severe captures first; the gallery keeps scenario order.
+	if strings.Index(markup, `data-triage-screen="changed"`) > strings.Index(markup, `data-triage-screen="same"`) {
+		t.Error("expected the changed capture before the unchanged capture in triage order")
+	}
+	if strings.Index(markup, `data-screen-id="same" data-status=`) > strings.Index(markup, `data-screen-id="changed" data-status=`) {
+		t.Error("expected the gallery to keep scenario order")
+	}
+	if strings.Count(markup, `data-mode="swipe"`) != 2 {
+		t.Errorf("expected swipe only for the two captures with a reference, got %d", strings.Count(markup, `data-mode="swipe"`))
+	}
+	if strings.Contains(markup, "evidence-checkbox") {
+		t.Error("expected native, persisted checkboxes instead of class toggles")
+	}
+	if strings.Contains(workflowReportStylesheet, "border-left: 3px") {
+		t.Error("expected no coloured left-edge accents in the report stylesheet")
+	}
+}

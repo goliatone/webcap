@@ -219,6 +219,31 @@ missing, unreadable, or corrupt current image appears under **Error** and the
 report still includes the other captures. For an unstitched capture, usable
 tiles remain available through the capture's tile links.
 
+### Record review decisions
+
+Overview lists captures by severity: Error, Warning, Needs review, then Ready.
+Choose **Gallery** to see thumbnails in scenario order instead. Filter by status
+or decision, or press **/** to search by screen, route, story or state group.
+The banner shows whether the run is ready to sign off and opens the next
+capture that needs a decision.
+
+In **Screens**, the queue beside the viewer lists the captures in the current
+review sequence. Mark each capture **Approve** (**A**), **Flag bug** (**F**) or
+**Rebaseline** (**B**), and press **N** to add a note. **S**, **W** and **D**
+switch between Side by Side, Swipe and Diff Only, and **C** or **R** opens the
+current or reference image in the viewer. Expected elements, evidence items and
+story acceptance criteria are checkboxes whose state is kept with the review.
+
+In **Stories**, sign off a story after every linked capture has a decision, none
+is flagged and every criterion is checked, or reject it. **Sign-off** lists
+what blocks the run, the captures that will be rebaselined, and exports the
+review as `review.json` or Markdown.
+
+Decisions, notes and checks are saved in the browser that opened the report,
+keyed to the scenario and generation time, so a regenerated report starts a new
+review. Export `review.json` and keep it next to `report.json` to archive the
+review with the report. Webcap does not read `review.json` back yet.
+
 ## Go Package
 
 ```go
